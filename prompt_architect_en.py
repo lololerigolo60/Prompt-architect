@@ -64,10 +64,51 @@ def mono_font(size=11, weight="normal"):
     return ctk.CTkFont(family=MONO_FAMILY, size=size, weight=weight)
 
 # --- CONFIGURATION LOCALE ---------------------------------------------------
-OLLAMA_URL = "http://localhost:11434/api/generate"
-# Base sans le chemin d'endpoint, pour appeler d'autres routes de l'API
-# Ollama (ex: /api/tags pour lister les modèles installés).
-OLLAMA_BASE_URL = OLLAMA_URL.rsplit("/api/", 1)[0]
+# URL de base du serveur Ollama et mode d'appel de l'API. Réglable en direct
+# depuis l'UI ("⚙️ Advanced settings") et persistée dans settings_vram.json —
+# plus besoin d'éditer le script pour pointer vers une autre machine, un
+# autre port, ou pour changer de mode d'API.
+DEFAULT_OLLAMA_BASE_URL = "http://localhost:11434"
+OLLAMA_BASE_URL = DEFAULT_OLLAMA_BASE_URL
+
+# "native" -> endpoint historique /api/generate (accès complet aux options
+#             spécifiques Ollama : num_ctx, repeat_penalty, repeat_last_n,
+#             think, format=json...).
+# "openai" -> passerelle compatible OpenAI /v1/chat/completions
+#             (https://docs.ollama.com/api/openai-compatibility). Utile pour
+#             brancher d'autres outils (llama.cpp, etc.) sur le même
+#             endpoint. Limite connue : num_ctx / repeat_penalty / repeat_last_n
+#             ne font pas partie de ce schéma standard et ne sont donc PAS
+#             transmis dans ce mode — Ollama retombe sur le contexte par
+#             défaut du modèle. Pour un contrôle fin du VRAM, rester en mode
+#             "native".
+API_MODE = "native"
+
+
+def _native_generate_url() -> str:
+    return f"{OLLAMA_BASE_URL}/api/generate"
+
+
+def _openai_chat_url() -> str:
+    return f"{OLLAMA_BASE_URL}/v1/chat/completions"
+
+
+def _active_url() -> str:
+    return _openai_chat_url() if API_MODE == "openai" else _native_generate_url()
+
+
+def apply_ollama_config(base_url: str, api_mode: str, persist: bool = True) -> None:
+    """Met à jour l'URL de base d'Ollama et le mode d'API utilisés par tout
+    le reste du programme, puis persiste le choix dans settings_vram.json
+    (sauf au chargement initial, persist=False)."""
+    global OLLAMA_BASE_URL, API_MODE
+    base_url = (base_url or "").strip().rstrip("/")
+    OLLAMA_BASE_URL = base_url or DEFAULT_OLLAMA_BASE_URL
+    API_MODE = api_mode if api_mode in ("native", "openai") else "native"
+    if persist:
+        save_settings()
+
+
 MODEL_NAME = "gemma4:31b"
 DB_NAME = "prompt_factory.db"
 
@@ -215,18 +256,26 @@ def set_custom_values(values: Dict[str, int], persist: bool = True) -> None:
 def save_settings() -> None:
     try:
         with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-            json.dump({"profile": CURRENT_PROFILE, "custom": _custom_values}, f, indent=2)
+            json.dump({
+                "profile": CURRENT_PROFILE,
+                "custom": _custom_values,
+                "ollama_base_url": OLLAMA_BASE_URL,
+                "api_mode": API_MODE,
+            }, f, indent=2)
     except Exception as e:
         print(f"[SETTINGS] Impossible d'enregistrer {SETTINGS_FILE} : {e}")
 
 
 def load_settings() -> None:
-    """Recharge le profil actif / les valeurs personnalisées depuis
-    settings_vram.json au démarrage. Silencieux et sans effet de bord si le
-    fichier n'existe pas encore : le profil par défaut (32gb) reste actif."""
+    """Recharge le profil actif / les valeurs personnalisées, ainsi que
+    l'URL Ollama et le mode d'API, depuis settings_vram.json au démarrage.
+    Silencieux et sans effet de bord si le fichier n'existe pas encore : les
+    valeurs par défaut (profil 32gb, http://localhost:11434, mode natif)
+    restent actives."""
     global _custom_values
     if not os.path.exists(SETTINGS_FILE):
         apply_profile(DEFAULT_PROFILE_KEY, persist=False)
+        apply_ollama_config(DEFAULT_OLLAMA_BASE_URL, "native", persist=False)
         return
     try:
         with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
@@ -238,9 +287,15 @@ def load_settings() -> None:
         if profile not in HARDWARE_PROFILES and profile != CUSTOM_PROFILE_KEY:
             profile = DEFAULT_PROFILE_KEY
         apply_profile(profile, persist=False)
+        apply_ollama_config(
+            data.get("ollama_base_url", DEFAULT_OLLAMA_BASE_URL),
+            data.get("api_mode", "native"),
+            persist=False,
+        )
     except Exception as e:
         print(f"[SETTINGS] Impossible de lire {SETTINGS_FILE} ({e}), profil 32gb appliqué.")
         apply_profile(DEFAULT_PROFILE_KEY, persist=False)
+        apply_ollama_config(DEFAULT_OLLAMA_BASE_URL, "native", persist=False)
 
 
 load_settings()
@@ -385,12 +440,74 @@ def build_ollama_options(**overrides) -> Dict:
 # timeout) avec un court backoff, et on laisse remonter immédiatement toute
 # autre erreur (ex: modèle inexistant), qui ne se résoudra pas en réessayant.
 # ---------------------------------------------------------------------------
+def _build_openai_payload(payload: Dict) -> Dict:
+    """Traduit un payload au format natif Ollama (/api/generate) vers le
+    format compatible OpenAI (/v1/chat/completions). Voir le commentaire sur
+    API_MODE plus haut pour les limites (num_ctx / repeat_penalty /
+    repeat_last_n ne sont pas transmis dans ce mode)."""
+    options = payload.get("options", {})
+    images = payload.get("images")
+    if images:
+        content = [{"type": "text", "text": payload.get("prompt", "")}]
+        for img_b64 in images:
+            content.append({
+                "type": "image_url",
+                "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"},
+            })
+    else:
+        content = payload.get("prompt", "")
+
+    openai_payload = {
+        "model": payload.get("model"),
+        "messages": [{"role": "user", "content": content}],
+        "stream": payload.get("stream", False),
+    }
+    if "temperature" in options:
+        openai_payload["temperature"] = options["temperature"]
+    if "top_p" in options:
+        openai_payload["top_p"] = options["top_p"]
+    if "frequency_penalty" in options:
+        openai_payload["frequency_penalty"] = options["frequency_penalty"]
+    if "presence_penalty" in options:
+        openai_payload["presence_penalty"] = options["presence_penalty"]
+    if "num_predict" in options:
+        openai_payload["max_tokens"] = options["num_predict"]
+    if payload.get("format") == "json":
+        openai_payload["response_format"] = {"type": "json_object"}
+    return openai_payload
+
+
+def extract_llm_text(body: Dict) -> str:
+    """Extrait le texte généré par le LLM, que la réponse vienne du format
+    natif Ollama (clé 'response', avec repli sur 'thinking' pour les
+    modèles "raisonneurs" qui ignorent think:false) ou de la passerelle
+    OpenAI-compatible (choices[0].message.content)."""
+    if isinstance(body, dict) and "choices" in body:
+        try:
+            choice = body["choices"][0]
+            msg = choice.get("message") or {}
+            return (msg.get("content") or choice.get("text") or "").strip()
+        except (IndexError, KeyError, TypeError):
+            return ""
+    text = (body.get("response", "") or "").strip()
+    if not text:
+        text = (body.get("thinking", "") or "").strip()
+    return text
+
+
 def post_ollama(payload: Dict, timeout: int, retries: int = 2,
                  backoff: float = 1.5, log_prefix: str = "") -> "requests.Response":
+    if API_MODE == "openai":
+        url = _openai_chat_url()
+        request_payload = _build_openai_payload(payload)
+    else:
+        url = _native_generate_url()
+        request_payload = payload
+
     last_exc = None
     for attempt in range(retries + 1):
         try:
-            return requests.post(OLLAMA_URL, json=payload, timeout=timeout)
+            return requests.post(url, json=request_payload, timeout=timeout)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
             last_exc = e
             if attempt < retries:
@@ -1085,9 +1202,7 @@ If no valid prompt is found: []
             response = post_ollama(payload, timeout=600, log_prefix="[DETECT] ")
             if response.status_code == 200:
                 body = response.json()
-                raw_response = body.get('response', '')
-                if not raw_response:
-                    raw_response = body.get('thinking', '') or '[]'
+                raw_response = extract_llm_text(body) or '[]'
                 clean = self._extract_json_array(raw_response)
                 try:
                     segments = json.loads(clean)
@@ -1170,9 +1285,7 @@ PROMPT TO ANALYZE:
             response = post_ollama(payload, timeout=500, log_prefix="[ANALYZE] ")
             if response.status_code == 200:
                 body = response.json()
-                raw_response = body.get('response', '')
-                if not raw_response:
-                    raw_response = body.get('thinking', '') or '{}'
+                raw_response = extract_llm_text(body) or '{}'
                 clean_json = self._extract_json(raw_response)
                 try:
                     data = json.loads(clean_json)
@@ -1263,7 +1376,7 @@ Rules:
         try:
             response = post_ollama(payload, timeout=120, log_prefix="[FILL] ")
         except requests.exceptions.ConnectionError as e:
-            msg = f"Could not connect to Ollama at {OLLAMA_URL} ({e})"
+            msg = f"Could not connect to Ollama at {_active_url()} ({e})"
             print(f"[FILL] {msg}")
             return None, msg
         except requests.exceptions.Timeout:
@@ -1294,15 +1407,10 @@ Rules:
             print(f"[FILL] {msg}")
             return None, msg
 
-        raw = (body.get('response') or '').strip()
-        if not raw:
-            # Filet de secours : certains modèles "raisonneurs" ignorent
-            # think:false et renvoient tout dans le champ 'thinking' en
-            # laissant 'response' vide. On récupère ce texte en dernier
-            # recours plutôt que d'échouer.
-            thinking = (body.get('thinking') or '').strip()
-            if thinking:
-                raw = thinking
+        # extract_llm_text() gère aussi bien le format natif Ollama (avec son
+        # repli sur 'thinking' pour les modèles "raisonneurs" qui ignorent
+        # think:false) que la passerelle OpenAI-compatible.
+        raw = extract_llm_text(body)
         if not raw:
             # Le modèle a répondu HTTP 200 mais sans texte exploitable —
             # arrive si "done_reason" == "load" (modèle en cours de
@@ -1459,12 +1567,7 @@ OUTPUT ONLY VALID JSON."""
                 return None
 
             body = response.json()
-            raw_response = body.get('response', '')
-            if not raw_response:
-                # Filet de secours : un modèle "raisonneur" qui ignore
-                # partiellement think:false peut renvoyer tout dans le champ
-                # 'thinking' en laissant 'response' vide (cf. complete_missing_field).
-                raw_response = body.get('thinking', '') or '{}'
+            raw_response = extract_llm_text(body) or '{}'
             clean_json = self._extract_json(raw_response)
             try:
                 data = json.loads(clean_json)
@@ -1645,6 +1748,14 @@ class PromptEditorPanel(ctk.CTkFrame):
             gen_btn.pack(side="right")
             self.gen_buttons[key] = gen_btn
 
+            copy_btn = ctk.CTkButton(
+                row, text="📋 Copy",
+                command=lambda k=key: self._copy_field_to_clipboard(k),
+                fg_color=UI["accent_grey"], hover_color=UI["accent_grey_hover"],
+                font=font(10, "bold"), corner_radius=8, height=26, width=70,
+            )
+            copy_btn.pack(side="right", padx=(0, 6))
+
             height = 130 if key == "raw_text" else 70
             txt = ctk.CTkTextbox(form_frame, wrap="word", height=height,
                                   font=mono_font(11), corner_radius=8,
@@ -1731,6 +1842,26 @@ class PromptEditorPanel(ctk.CTkFrame):
             widget = self.field_widgets[key]
             widget.delete("1.0", "end")
             widget.insert("1.0", record.get(key) or "")
+
+    # -----------------------------------------------------------------------
+    # Copier dans le presse-papiers
+    # -----------------------------------------------------------------------
+    def _copy_text_to_clipboard(self, text: str):
+        """Copie du texte brut dans le presse-papiers système (Tkinter natif,
+        aucune dépendance externe type pyperclip nécessaire)."""
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        # Force la mise à jour immédiate du presse-papiers même si la
+        # fenêtre perd le focus juste après (comportement Tk par défaut).
+        self.update()
+
+    def _copy_field_to_clipboard(self, field_key: str):
+        widget = self.field_widgets[field_key]
+        text = widget.get("1.0", "end-1c").strip()
+        if not text:
+            return
+        self._copy_text_to_clipboard(text)
+        _log_queue.put(f"'{field_key}' copied to clipboard.")
 
     # -----------------------------------------------------------------------
     # Génération IA pour un champ (vide ou à régénérer)
@@ -1907,7 +2038,7 @@ class AdvancedSettingsWindow(ctk.CTkToplevel):
     def __init__(self, master, on_applied=None):
         super().__init__(master)
         self.title("Advanced Settings — VRAM Profile")
-        self.geometry("460x680")
+        self.geometry("460x820")
         self.configure(fg_color=UI["bg_main"])
         self.transient(master)
         self.grab_set()
@@ -1918,6 +2049,60 @@ class AdvancedSettingsWindow(ctk.CTkToplevel):
 
         scroll = ctk.CTkScrollableFrame(self, fg_color=UI["bg_main"])
         scroll.pack(fill="both", expand=True, padx=16, pady=(16, 8))
+
+        # --- Connexion Ollama (URL + mode d'API) ----------------------------
+        ctk.CTkLabel(scroll, text="OLLAMA CONNECTION", font=font(10, "bold"),
+                     text_color=UI["text_faint"]).pack(anchor="w", pady=(0, 6))
+
+        ctk.CTkLabel(scroll, text="Ollama base URL", font=font(11), text_color=UI["text"]).pack(
+            anchor="w", pady=(6, 2)
+        )
+        self._url_entry = ctk.CTkEntry(
+            scroll, font=font(11), corner_radius=8,
+            fg_color=UI["bg_field"], border_color=UI["border"], width=400,
+            placeholder_text=DEFAULT_OLLAMA_BASE_URL,
+        )
+        self._url_entry.insert(0, OLLAMA_BASE_URL)
+        self._url_entry.pack(anchor="w", fill="x")
+
+        ctk.CTkLabel(scroll, text="API mode", font=font(11), text_color=UI["text"]).pack(
+            anchor="w", pady=(10, 2)
+        )
+        self._api_mode_var = tk.StringVar(
+            value="OpenAI-compatible (/v1/chat/completions)" if API_MODE == "openai"
+            else "Native Ollama (/api/generate)"
+        )
+        ctk.CTkOptionMenu(
+            scroll, variable=self._api_mode_var,
+            values=["Native Ollama (/api/generate)", "OpenAI-compatible (/v1/chat/completions)"],
+            font=font(11), fg_color=UI["bg_field"], button_color=UI["accent_blue"],
+            button_hover_color=UI["accent_blue_hover"], dropdown_fg_color=UI["bg_field"],
+        ).pack(anchor="w", fill="x")
+
+        ctk.CTkLabel(
+            scroll,
+            text="Native mode gives full access to VRAM-related options "
+                 "(num_ctx, repeat_penalty...). OpenAI-compatible mode uses "
+                 "Ollama's /v1/chat/completions gateway (same protocol as "
+                 "llama.cpp and other OpenAI-style servers) but does not "
+                 "carry num_ctx/repeat_penalty — Ollama then falls back to "
+                 "the model's default context size.",
+            font=font(10), text_color=UI["text_faint"], wraplength=400, justify="left",
+        ).pack(anchor="w", pady=(4, 4))
+
+        ctk.CTkButton(
+            scroll, text="🔌  Test connection", command=self._test_connection,
+            font=font(11, "bold"), fg_color=UI["accent_grey"], hover_color=UI["accent_grey_hover"],
+            corner_radius=8, height=32, width=180,
+        ).pack(anchor="w", pady=(4, 4))
+        self._conn_status = ctk.CTkLabel(scroll, text="", font=font(10), text_color=UI["text_dim"])
+        self._conn_status.pack(anchor="w", pady=(0, 10))
+
+        ctk.CTkFrame(scroll, height=1, fg_color=UI["border"]).pack(fill="x", pady=(4, 14))
+
+        # --- Profil VRAM ------------------------------------------------------
+        ctk.CTkLabel(scroll, text="VRAM PROFILE", font=font(10, "bold"),
+                     text_color=UI["text_faint"]).pack(anchor="w", pady=(0, 6))
 
         ctk.CTkLabel(
             scroll,
@@ -1954,6 +2139,26 @@ class AdvancedSettingsWindow(ctk.CTkToplevel):
             text_color="#ffffff", corner_radius=10, height=40,
         ).pack(side="left", expand=True, fill="x", padx=(6, 0))
 
+    def _resolve_api_mode(self) -> str:
+        return "openai" if self._api_mode_var.get().startswith("OpenAI") else "native"
+
+    def _test_connection(self):
+        """Interroge /api/tags sur l'URL saisie (pas encore appliquée) pour
+        vérifier qu'Ollama répond, sans attendre que l'utilisateur clique sur
+        Apply."""
+        url = self._url_entry.get().strip().rstrip("/") or DEFAULT_OLLAMA_BASE_URL
+        self._conn_status.configure(text="Connecting...", text_color=UI["text_dim"])
+        self.update_idletasks()
+        try:
+            resp = requests.get(f"{url}/api/tags", timeout=5)
+            resp.raise_for_status()
+            count = len(resp.json().get("models", []))
+            self._conn_status.configure(
+                text=f"✓ Connected — {count} model(s) found.", text_color=UI["accent_green"]
+            )
+        except Exception as e:
+            self._conn_status.configure(text=f"✗ Connection failed: {e}", text_color=UI["accent_red"])
+
     def _apply(self):
         values = {}
         for key, label in self._FIELDS:
@@ -1967,6 +2172,7 @@ class AdvancedSettingsWindow(ctk.CTkToplevel):
                 return
             values[key] = value
 
+        apply_ollama_config(self._url_entry.get().strip(), self._resolve_api_mode())
         set_custom_values(values)
         if self._on_applied:
             self._on_applied()
@@ -2192,8 +2398,15 @@ class App(ctk.CTk):
         tab_db = self.tabview.add("🗂️  Database")
 
         # --- Onglet Analyse -------------------------------------------------
-        ctk.CTkLabel(tab_analyse, text="ANALYSIS RESULT (JSON)", font=font(12, "bold"),
-                     text_color=UI["text"]).pack(anchor="w", pady=(0, 8))
+        display_header = ctk.CTkFrame(tab_analyse, fg_color="transparent")
+        display_header.pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(display_header, text="ANALYSIS RESULT (JSON)", font=font(12, "bold"),
+                     text_color=UI["text"]).pack(side="left", anchor="w")
+        ctk.CTkButton(
+            display_header, text="📋 Copy", command=self._copy_display_to_clipboard,
+            fg_color=UI["accent_grey"], hover_color=UI["accent_grey_hover"],
+            font=font(10, "bold"), corner_radius=8, height=26, width=80,
+        ).pack(side="right")
         self.display = ctk.CTkTextbox(
             tab_analyse, wrap="word", font=mono_font(12), corner_radius=10,
             fg_color=UI["bg_panel"], text_color="#d4d8e0", border_color=UI["border"],
@@ -2272,6 +2485,15 @@ class App(ctk.CTk):
 
     def _clear_display(self):
         self.display.delete("1.0", "end")
+
+    def _copy_display_to_clipboard(self):
+        text = self.display.get("1.0", "end-1c").strip()
+        if not text:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.update()
+        self._write_log("Analysis result copied to clipboard.")
 
     def _goto_db_editor(self):
         """Bascule vers l'onglet de gestion de la base (affichage / recherche / édition)."""
@@ -2485,8 +2707,12 @@ class App(ctk.CTk):
     def _unload_model(self, model_name: Optional[str] = None):
         model_name = model_name or self.analyzer.model
         try:
+            # Astuce de purge VRAM (keep_alive: 0) spécifique à l'API native
+            # d'Ollama : on l'appelle toujours via /api/generate, même en
+            # mode API_MODE == "openai", car ce champ ne fait pas partie du
+            # schéma de chat OpenAI standard.
             requests.post(
-                OLLAMA_URL,
+                _native_generate_url(),
                 json={"model": model_name, "keep_alive": 0},
                 timeout=30
             )
@@ -2567,3 +2793,5 @@ class App(ctk.CTk):
 if __name__ == "__main__":
     app = App()
     app.mainloop()
+
+    
