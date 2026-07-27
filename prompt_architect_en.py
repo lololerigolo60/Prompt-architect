@@ -22,6 +22,21 @@ try:
 except ImportError:
     _PIL_AVAILABLE = False
 
+# Attributs fixes de l'onglet "Character" (menus déroulants) — externalisés
+# dans character_attributes.py pour pouvoir être édités/étendus sans toucher
+# au reste de l'application (ajout d'une race, d'une pose, d'un accessoire...).
+try:
+    from character_attributes import CHARACTER_ATTRIBUTE_FIELDS
+except ImportError:
+    messagebox_msg = (
+        "character_attributes.py is missing.\n\n"
+        "This file must be placed next to prompt_architect.py — it contains "
+        "all the fixed dropdown attributes for the Character tab "
+        "(gender, age, eye colour, hairstyle, pose, expression, etc.)."
+    )
+    print(f"[STARTUP ERROR] {messagebox_msg}")
+    CHARACTER_ATTRIBUTE_FIELDS = []
+
 # --- THEME (interface moderne) -------------------------------------------
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -452,6 +467,44 @@ EXAMPLE OF THE DESIRED TONE
 
 wrong prompt: "man in a coffee shop, looking at rain, cinematic, 50mm, photorealistic, 8k, looking sad."
 good prompt : "A solitary man sits by the fogged window of a dimly lit metropolitan café, his fingers lightly tracing the rim of a ceramic mug while his melancholic gaze wanders toward the downpour outside, his heavy tweed jacket catching the soft amber glow of an overhead Edison bulb which sculpts the contours of his weathered face — shot on a Leica SL2 with a 50mm Summilux lens at f/1.4, capturing the sharp contrast between the warm, moody interior tones and the cool, desaturated teal palette of the rain-slicked streets fading into a beautiful background bokeh, hyper-detailed fabric textures, cinematic composition, photorealistic, 8K."
+"""
+
+# ---------------------------------------------------------------------------
+# CHARACTER BUILDER — combine des attributs physiques fixes (choisis via des
+# menus déroulants dans l'onglet "Character") et deux brouillons libres
+# (vêtements, style) en une seule description de personnage cohérente,
+# dense et détaillée, prête à être utilisée comme prompt (ou comme base de
+# prompt) pour la génération d'image.
+# ---------------------------------------------------------------------------
+CHARACTER_BUILDER_SYSTEM_PROMPT = """ROLE
+
+You are a character designer and visual novelist, expert at turning a set of fixed physical traits plus two rough creative drafts (clothing, overall style) into a single, richly detailed character description suitable as an image-generation prompt.
+
+INPUT
+
+You will receive:
+- A list of FIXED ATTRIBUTES (gender, age, eye colour, skin tone, hair colour, haircut, accessory, etc.). These are non-negotiable facts about the character: reproduce every one of them faithfully, never omit, contradict, or replace any of them.
+- A CLOTHING draft: a short, possibly incomplete idea from the user. Expand it into a full, coherent outfit — fabrics, cut, condition (worn, pristine, torn), layering, colour, ornamentation — while staying true to the user's original idea.
+- A STYLE draft: a short idea describing the overall aesthetic or mood (e.g. gothic, cosmic horror, cyberpunk, biomechanical). Expand it into a fuller sense of atmosphere, influence, and visual treatment, again staying true to the user's original idea.
+
+WRITING STYLE
+
+Write as flowing, vivid prose — not a list, not keywords, not bullet points. Weave the fixed attributes naturally into the description rather than stating them as a checklist. Sentences should be detailed and sensory, evoking texture, posture, and presence. Avoid short fragments.
+
+STRUCTURE
+
+Describe the character in this order, blended into continuous prose:
+1. Physical presence — gender, age, build, skin, eyes, hair colour and cut, any accessory, woven together as a portrait.
+2. Clothing — the expanded outfit, described with material and craft detail.
+3. Style & atmosphere — the expanded aesthetic, mood, and visual influence that ties the whole character together.
+
+CONSTRAINTS
+
+- Every fixed attribute provided must appear in the final text, unaltered in meaning.
+- Do not invent additional fixed attributes (e.g. do not assign an eye colour if none was given) — only elaborate on clothing and style where the user gave a draft.
+- Length: 200 to 350 words.
+- Output language: English only.
+- No comments, no headers, no meta-discourse: output only the final character description paragraph(s).
 """
 
 # ---------------------------------------------------------------------------
@@ -1709,6 +1762,109 @@ USER INPUT TO ENHANCE:
         return cleaned, None
 
     # ------------------------------------------------------------------
+    # CHARACTER BUILDER — combine des attributs fixes (menus déroulants) et
+    # deux entrées libres (vêtements, style) en une seule description de
+    # personnage cohérente et détaillée, prête pour un prompt d'image.
+    #
+    # Contrairement à enhance_field() (qui enrichit un texte déjà complet
+    # SANS changer son sujet), cette méthode COMBINE plusieurs sources
+    # hétérogènes : des faits fixes qui ne doivent jamais être altérés
+    # (genre, couleur des yeux...) et deux brouillons ("clothing", "style")
+    # que le LLM doit au contraire développer et enrichir de détails.
+    # ------------------------------------------------------------------
+    def generate_character_description(
+        self, attributes: Dict[str, str], clothing: str, style: str
+    ) -> "tuple[Optional[str], Optional[str]]":
+        """
+        `attributes` : dict de champs fixes déjà choisis par l'utilisateur
+        (genre, âge, couleur des yeux/peau/cheveux, coupe, accessoire...).
+        Ces valeurs sont des FAITS que le LLM doit respecter tels quels,
+        sans les reformuler ni les contredire.
+
+        `clothing` / `style` : brouillons libres saisis par l'utilisateur
+        (ex: "long coat, boots" / "victorian gothic"). Le LLM doit les
+        développer avec des détails supplémentaires (matières, coupes,
+        motifs, ambiance) tout en restant fidèle à l'intention de départ.
+
+        Retourne (description, None) en cas de succès, ou (None, message
+        d'erreur) sinon — même contrat que enhance_field().
+        """
+        fixed_lines = [f"- {label}: {value}" for label, value in attributes.items() if (value or "").strip()]
+        fixed_block = "\n".join(fixed_lines) if fixed_lines else "(no fixed attribute specified)"
+
+        clothing = (clothing or "").strip() or "(not specified — invent something fitting the character)"
+        style = (style or "").strip() or "(not specified — invent something fitting the character)"
+
+        character_prompt = f"""{CHARACTER_BUILDER_SYSTEM_PROMPT}
+
+FIXED CHARACTER ATTRIBUTES (must be respected exactly, never contradicted or omitted):
+{fixed_block}
+
+CLOTHING (draft to expand with rich, coherent detail — fabrics, cut, condition, ornamentation):
+{clothing}
+
+OVERALL STYLE / AESTHETIC (draft to expand with rich, coherent detail):
+{style}
+"""
+
+        payload = {
+            "model": self.model,
+            "prompt": character_prompt,
+            "stream": False,
+            "think": False,
+            "options": build_ollama_options(
+                temperature=0.8, num_ctx=NUM_CTX_ENHANCE, num_predict=NUM_PREDICT_ENHANCE,
+            )
+        }
+        try:
+            response = post_ollama(payload, timeout=180, log_prefix="[CHARACTER] ")
+        except requests.exceptions.ConnectionError as e:
+            msg = f"Could not connect to Ollama at {_active_url()} ({e})"
+            print(f"[CHARACTER] {msg}")
+            return None, msg
+        except requests.exceptions.Timeout:
+            msg = f"Ollama did not respond in time (180s timeout) for model '{self.model}'."
+            print(f"[CHARACTER] {msg}")
+            return None, msg
+        except Exception as e:
+            msg = f"Network error: {e}"
+            print(f"[CHARACTER] {msg}")
+            return None, msg
+
+        if response.status_code != 200:
+            try:
+                body = response.json()
+                detail = body.get('error', response.text[:300])
+            except Exception:
+                detail = response.text[:300]
+            msg = f"Ollama HTTP {response.status_code}: {detail}"
+            print(f"[CHARACTER] {msg}")
+            return None, msg
+
+        try:
+            body = response.json()
+        except Exception as e:
+            msg = f"Unreadable Ollama response (not JSON): {e}"
+            print(f"[CHARACTER] {msg}")
+            return None, msg
+
+        raw = extract_llm_text(body)
+        if not raw:
+            msg = (f"Ollama responded (HTTP 200) but with no text "
+                   f"(done_reason={body.get('done_reason', '?')}). "
+                   f"Model used: '{self.model}'.")
+            print(f"[CHARACTER] {msg}")
+            return None, msg
+
+        raw = raw.strip('"\'').strip()
+        cleaned = self._sanitise_field(raw, max_length=MAX_ENHANCE_LENGTH)
+        if not cleaned:
+            msg = "The generated text was entirely filtered out by sanitisation (repetition/length)."
+            print(f"[CHARACTER] {msg}")
+            return None, msg
+        return cleaned, None
+
+    # ------------------------------------------------------------------
     # VISION — Analyse d'une image -> prompt structuré JSON
     #
     # Utilise le modèle multimodal (VISION_MODEL_NAME) via l'endpoint
@@ -2355,6 +2511,184 @@ class PromptEditorPanel(ctk.CTkFrame):
         messagebox.showinfo("Deleted", f"{deleted} prompt(s) deleted (IDs #{lo} to #{hi}).")
 
 
+class CharacterBuilderPanel(ctk.CTkFrame):
+    """
+    Onglet "Character" : construction d'un personnage à partir d'attributs
+    fixes choisis via des menus déroulants (genre, âge, couleur des yeux/
+    peau/cheveux, coupe, accessoire) et de deux brouillons libres
+    (vêtements, style) que le LLM développe et combine en une description
+    de personnage unique, prête à l'emploi comme prompt.
+
+    Les menus déroulants sont volontairement modifiables (state="normal") :
+    ils proposent une liste de valeurs courantes pour aller vite, mais
+    n'importe quelle valeur personnalisée peut être tapée à la place —
+    utile pour les univers créatifs sortant des standards (Le Cabinet,
+    Lovecraftien, biomécanique Giger, etc.).
+    """
+
+    # (clé d'attribut affiché au LLM, libellé UI, valeurs proposées dans le menu déroulant)
+    # -> défini dans character_attributes.py (fichier externe, modifiable
+    #    indépendamment de l'application principale).
+    _ATTRIBUTE_FIELDS = CHARACTER_ATTRIBUTE_FIELDS
+
+    def __init__(self, master, db: PromptDatabase, analyzer: "LocalPromptAnalyzer",
+                 on_change: Optional[callable] = None):
+        super().__init__(master, fg_color=UI["bg_main"], corner_radius=0)
+        self.db = db
+        self.analyzer = analyzer
+        self.on_change = on_change
+        self.attribute_vars: Dict[str, tk.StringVar] = {}
+        self._build_ui()
+
+    # -----------------------------------------------------------------------
+    # UI
+    # -----------------------------------------------------------------------
+    def _build_ui(self):
+        container = ctk.CTkFrame(self, fg_color="transparent")
+        container.pack(expand=True, fill="both")
+
+        # --- Colonne gauche : attributs fixes (menus déroulants) ---
+        left = ctk.CTkScrollableFrame(
+            container, width=300, fg_color=UI["bg_panel"], corner_radius=10,
+            scrollbar_button_color=UI["bg_panel"], scrollbar_button_hover_color=UI["border"],
+        )
+        left.pack(side="left", fill="y", padx=(0, 16))
+
+        ctk.CTkLabel(left, text="FIXED ATTRIBUTES", font=font(11, "bold"),
+                     text_color=UI["text_faint"]).pack(padx=14, pady=(14, 10), anchor="w")
+
+        for key, label, values in self._ATTRIBUTE_FIELDS:
+            ctk.CTkLabel(left, text=label, font=font(11), text_color=UI["text_dim"]
+                         ).pack(padx=14, pady=(6, 2), anchor="w")
+            var = tk.StringVar(value="")
+            combo = ctk.CTkComboBox(
+                left, variable=var, values=values, state="normal", width=260,
+                font=font(11), dropdown_font=font(11), corner_radius=8,
+                fg_color=UI["bg_field"], border_color=UI["border"],
+                button_color=UI["bg_field"], button_hover_color=UI["border"],
+            )
+            combo.pack(padx=14, pady=(0, 4))
+            self.attribute_vars[key] = var
+
+        ctk.CTkButton(
+            left, text="🧹 Clear attributes", command=self._clear_attributes,
+            font=font(10), height=28, corner_radius=8,
+            fg_color=UI["accent_grey"], hover_color=UI["accent_grey_hover"], text_color=UI["text"],
+        ).pack(padx=14, pady=(14, 16), fill="x")
+
+        # --- Colonne droite : brouillons libres + résultat ---
+        right = ctk.CTkFrame(container, fg_color="transparent")
+        right.pack(side="left", expand=True, fill="both")
+
+        ctk.CTkLabel(right, text="Clothing (draft — the LLM will add detail)",
+                     font=font(11, "bold"), text_color=UI["text"]).pack(anchor="w", pady=(0, 4))
+        self.clothing_box = ctk.CTkTextbox(
+            right, height=70, wrap="word", font=font(11), corner_radius=10,
+            fg_color=UI["bg_panel"], text_color=UI["text"], border_color=UI["border"], border_width=1,
+        )
+        self.clothing_box.pack(fill="x", pady=(0, 12))
+
+        ctk.CTkLabel(right, text="Style / Aesthetic (draft — the LLM will add detail)",
+                     font=font(11, "bold"), text_color=UI["text"]).pack(anchor="w", pady=(0, 4))
+        self.style_box = ctk.CTkTextbox(
+            right, height=70, wrap="word", font=font(11), corner_radius=10,
+            fg_color=UI["bg_panel"], text_color=UI["text"], border_color=UI["border"], border_width=1,
+        )
+        self.style_box.pack(fill="x", pady=(0, 12))
+
+        self.generate_btn = ctk.CTkButton(
+            right, text="🎭  Generate Character Description", command=self._generate,
+            font=font(13, "bold"), height=42, corner_radius=10,
+            fg_color=UI["accent_purple"], hover_color=UI["accent_purple_hover"], text_color="#ffffff",
+        )
+        self.generate_btn.pack(fill="x", pady=(0, 12))
+
+        result_header = ctk.CTkFrame(right, fg_color="transparent")
+        result_header.pack(fill="x", pady=(0, 4))
+        ctk.CTkLabel(result_header, text="CHARACTER DESCRIPTION", font=font(11, "bold"),
+                     text_color=UI["text"]).pack(side="left", anchor="w")
+        ctk.CTkButton(
+            result_header, text="📋 Copy", command=self._copy_result,
+            fg_color=UI["accent_grey"], hover_color=UI["accent_grey_hover"],
+            font=font(10, "bold"), corner_radius=8, height=26, width=80,
+        ).pack(side="right", padx=(6, 0))
+        ctk.CTkButton(
+            result_header, text="💾 Save to DB", command=self._save_result,
+            fg_color=UI["accent_green"], hover_color=UI["accent_green_hover"],
+            font=font(10, "bold"), corner_radius=8, height=26, width=100,
+        ).pack(side="right")
+
+        self.result_box = ctk.CTkTextbox(
+            right, wrap="word", font=font(12), corner_radius=10,
+            fg_color=UI["bg_panel"], text_color="#d4d8e0", border_color=UI["border"], border_width=1,
+        )
+        self.result_box.pack(expand=True, fill="both")
+
+    def _clear_attributes(self):
+        for var in self.attribute_vars.values():
+            var.set("")
+
+    # -----------------------------------------------------------------------
+    # Génération IA — combine attributs fixes + brouillons vêtements/style
+    # -----------------------------------------------------------------------
+    def _generate(self):
+        attributes = {
+            label: self.attribute_vars[key].get()
+            for key, label, _ in self._ATTRIBUTE_FIELDS
+        }
+        clothing = self.clothing_box.get("1.0", "end-1c")
+        style = self.style_box.get("1.0", "end-1c")
+
+        self.generate_btn.configure(state="disabled", text="⏳ Generating...")
+        threading.Thread(
+            target=self._run_generate, args=(attributes, clothing, style), daemon=True
+        ).start()
+
+    def _run_generate(self, attributes: Dict[str, str], clothing: str, style: str):
+        result, error = self.analyzer.generate_character_description(attributes, clothing, style)
+        self.after(0, lambda: self._apply_result(result, error))
+
+    def _apply_result(self, result: Optional[str], error: Optional[str]):
+        self.generate_btn.configure(state="normal", text="🎭  Generate Character Description")
+        if not result:
+            messagebox.showerror(
+                "Generation failed",
+                error or "The LLM did not return a usable suggestion."
+            )
+            return
+        self.result_box.delete("1.0", "end")
+        self.result_box.insert("1.0", result)
+        _log_queue.put("Character description generated.")
+
+    # -----------------------------------------------------------------------
+    # Copie / sauvegarde
+    # -----------------------------------------------------------------------
+    def _copy_result(self):
+        text = self.result_box.get("1.0", "end-1c").strip()
+        if not text:
+            return
+        self.clipboard_clear()
+        self.clipboard_append(text)
+        self.update()
+        _log_queue.put("Character description copied to clipboard.")
+
+    def _save_result(self):
+        text = self.result_box.get("1.0", "end-1c").strip()
+        if not text:
+            messagebox.showwarning("Empty", "Generate a character description first.")
+            return
+        saved = self.db.save_prompt({"subject": text, "raw_text": text})
+        if saved:
+            messagebox.showinfo("Saved", "Character description saved to the database.")
+            if self.on_change:
+                self.on_change()
+        else:
+            messagebox.showwarning(
+                "Not saved",
+                "This description looks like a duplicate of an existing entry, so it was not saved again."
+            )
+
+
 class AdvancedSettingsWindow(ctk.CTkToplevel):
     """
     Fenêtre de réglage manuel des paramètres coûteux en VRAM : num_ctx et
@@ -2746,6 +3080,7 @@ class App(ctk.CTk):
 
         tab_analyse = self.tabview.add("📊  Analysis")
         tab_db = self.tabview.add("🗂️  Database")
+        tab_character = self.tabview.add("🎭  Character")
 
         # --- Onglet Analyse -------------------------------------------------
         display_header = ctk.CTkFrame(tab_analyse, fg_color="transparent")
@@ -2781,6 +3116,12 @@ class App(ctk.CTk):
             tab_db, self.db, self.analyzer, on_change=self._update_stats
         )
         self.editor_panel.pack(expand=True, fill="both")
+
+        # --- Onglet Character -------------------------------------------------
+        self.character_panel = CharacterBuilderPanel(
+            tab_character, self.db, self.analyzer, on_change=self._update_stats
+        )
+        self.character_panel.pack(expand=True, fill="both")
 
     # -----------------------------------------------------------------------
     # Thread-safe logging
@@ -3143,6 +3484,3 @@ class App(ctk.CTk):
 if __name__ == "__main__":
     app = App()
     app.mainloop()
-
-
-    
