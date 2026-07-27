@@ -61,9 +61,23 @@ KEY FEATURES
 
 REQUIREMENTS
 ------------
-- Ollama running locally (http://localhost:11434)
-- A text model  and a vision-capable model
-- Python packages: customtkinter, Pillow (recommended), requests
+- Ollama server running and reachable (default: http://localhost:11434,
+  configurable in the app and persisted to settings_vram.json).
+- No official Ollama Python client is used — all LLM calls go through plain
+  HTTP requests (the `requests` library).
+- Two API modes, switchable live in Advanced Settings:
+    - "native" (default) -> /api/generate endpoint. Full access to
+      Ollama-specific options (num_ctx, repeat_penalty, repeat_last_n,
+      think, format=json...). Required for fine VRAM control.
+    - "openai" -> OpenAI-compatible /v1/chat/completions endpoint. Useful
+      for pointing at other backends (e.g. llama.cpp) exposing the same
+      API. Limitation: num_ctx / repeat_penalty / repeat_last_n aren't
+      part of that schema and are NOT sent in this mode (falls back to
+      the model's default context).
+- A text/structuring model (default: gemma4:31b) and a vision-capable
+  model for image analysis — either the same model or two separate ones,
+  selected independently in the sidebar.
+- Python packages: customtkinter, Pillow (recommended), requests.
 
 
 HOW TO RUN
@@ -76,3 +90,4 @@ LICENSE / DATA
 ---------------
 100% local processing. No data sent over the internet.
 SQLite database (WAL mode) with safe shutdown on window close.
+
