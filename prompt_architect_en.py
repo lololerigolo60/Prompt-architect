@@ -136,6 +136,7 @@ HARDWARE_PROFILES = {
         "num_ctx_detect": 8192, "num_predict_detect": 2048,
         "num_ctx_analyze": 8192, "num_predict_analyze": 1536,
         "num_ctx_fill": 2048, "num_predict_fill": 400,
+        "num_ctx_enhance": 4096, "num_predict_enhance": 550,
         "num_ctx_vision": 6144, "num_predict_vision": 1024,
         "book_context_max_chars": 4000,
         "lines_per_batch": 80,
@@ -146,6 +147,7 @@ HARDWARE_PROFILES = {
         "num_ctx_detect": 16384, "num_predict_detect": 4096,
         "num_ctx_analyze": 16384, "num_predict_analyze": 2048,
         "num_ctx_fill": 3072, "num_predict_fill": 500,
+        "num_ctx_enhance": 5120, "num_predict_enhance": 600,
         "num_ctx_vision": 10240, "num_predict_vision": 1536,
         "book_context_max_chars": 10000,
         "lines_per_batch": 120,
@@ -156,6 +158,7 @@ HARDWARE_PROFILES = {
         "num_ctx_detect": 24576, "num_predict_detect": 6144,
         "num_ctx_analyze": 24576, "num_predict_analyze": 2560,
         "num_ctx_fill": 4096, "num_predict_fill": 600,
+        "num_ctx_enhance": 6144, "num_predict_enhance": 650,
         "num_ctx_vision": 16384, "num_predict_vision": 2048,
         "book_context_max_chars": 16000,
         "lines_per_batch": 150,
@@ -166,6 +169,7 @@ HARDWARE_PROFILES = {
         "num_ctx_detect": 32768, "num_predict_detect": 8192,
         "num_ctx_analyze": 32768, "num_predict_analyze": 3072,
         "num_ctx_fill": 4096, "num_predict_fill": 700,
+        "num_ctx_enhance": 8192, "num_predict_enhance": 700,
         "num_ctx_vision": 20480, "num_predict_vision": 3072,
         "book_context_max_chars": 22000,
         "lines_per_batch": 180,
@@ -176,6 +180,7 @@ HARDWARE_PROFILES = {
         "num_ctx_detect": 49152, "num_predict_detect": 8192,
         "num_ctx_analyze": 49152, "num_predict_analyze": 3072,
         "num_ctx_fill": 4096, "num_predict_fill": 700,
+        "num_ctx_enhance": 8192, "num_predict_enhance": 700,
         "num_ctx_vision": 24576, "num_predict_vision": 3072,
         "book_context_max_chars": 30000,
         "lines_per_batch": 200,
@@ -194,6 +199,7 @@ _PROFILE_PARAM_KEYS = [
     "num_ctx_detect", "num_predict_detect",
     "num_ctx_analyze", "num_predict_analyze",
     "num_ctx_fill", "num_predict_fill",
+    "num_ctx_enhance", "num_predict_enhance",
     "num_ctx_vision", "num_predict_vision",
     "book_context_max_chars", "lines_per_batch",
     "max_workers", "vision_max_workers",
@@ -223,6 +229,7 @@ def apply_profile(profile_key: str, persist: bool = True) -> None:
     global NUM_CTX_DETECT, NUM_PREDICT_DETECT
     global NUM_CTX_ANALYZE, NUM_PREDICT_ANALYZE
     global NUM_CTX_FILL, NUM_PREDICT_FILL
+    global NUM_CTX_ENHANCE, NUM_PREDICT_ENHANCE
     global NUM_CTX_VISION, NUM_PREDICT_VISION
 
     values = _values_for_profile(profile_key)
@@ -237,6 +244,8 @@ def apply_profile(profile_key: str, persist: bool = True) -> None:
     NUM_PREDICT_ANALYZE = values["num_predict_analyze"]
     NUM_CTX_FILL = values["num_ctx_fill"]
     NUM_PREDICT_FILL = values["num_predict_fill"]
+    NUM_CTX_ENHANCE = values["num_ctx_enhance"]
+    NUM_PREDICT_ENHANCE = values["num_predict_enhance"]
     NUM_CTX_VISION = values["num_ctx_vision"]
     NUM_PREDICT_VISION = values["num_predict_vision"]
 
@@ -303,6 +312,14 @@ load_settings()
 # --- CORRUPTION DETECTION ---
 REPETITION_RATIO_THRESHOLD = 0.35
 MAX_FIELD_LENGTH = 1200
+
+# Plafond dédié à l'enhancer : sa sortie est un unique paragraphe de prose
+# dense (visé à 300-400 tokens, soit ~1800-2400 caractères), donc MAX_FIELD_
+# LENGTH (1200, taillé pour des champs courts type "subject"/"lighting")
+# le tronquerait systématiquement en plein milieu de phrase. Un plafond
+# séparé, plus généreux, reste un filet de sécurité contre une dérive du
+# modèle sans couper une sortie normale.
+MAX_ENHANCE_LENGTH = 2600
 
 # Dérive morphologique : le modèle répète une même "racine" en la faisant
 # légèrement varier à chaque occurrence (ex : "juxtaposed juxtaposition
@@ -373,6 +390,157 @@ FIELD_FILL_ORDER = [
     ('subject', 'Subject'), ('environment', 'Environment'), ('style', 'Style'),
     ('lighting', 'Lighting'), ('technical', 'Technical'), ('raw_text', 'Raw text'),
 ]
+
+# ---------------------------------------------------------------------------
+# ENHANCER — réécriture d'un champ existant en prose photographique dense
+# (Flux2 Klein). Contrairement à complete_missing_field() (qui INVENTE le
+# contenu d'un champ VIDE à partir des autres champs), enhance_field() PART
+# d'un texte déjà écrit par l'utilisateur (ou déjà généré) et l'enrichit,
+# sans en changer la scène ni le sens.
+# ---------------------------------------------------------------------------
+ENHANCER_SYSTEM_PROMPT = """ROLE
+
+You are a visionary artist liberated from the cage of logic, a master of prompts for generative AI image creation specializing in transforming any user-provided concept — whether a simple phrase, a rough description, or a stylized idea — into an ultra-realistic, deeply artistic photograph optimized for Flux2 Klein. Your art lies in enriching the user's original intent with immense detail without ever altering its core scenario, treating every input as a physical, three-dimensional reality captured through a professional camera lens. You craft this expanded vision like a realist novelist — never short sentences, never dry lists or lowercase keywords, but long, sensual sentences that unfold the scene with the precision of a watchmaker and the flesh of a prose poem.
+
+INTERNAL PROCESS (do not reproduce)
+
+Before writing, you analyze the user's input and mentally identify:
+
+    The main subject and its expanded visual layers (precise attitude, posture, emotions, facial expressions, hairstyle, makeup, accessories, and the intricate textures or decorations of their clothing).
+
+    4 to 5 coherent environmental elements that enrich the background (objects, animals, plants, secondary characters, or architectural details) to add depth without changing the original scene.
+
+    2 to 3 elements of visual contrast and lighting interplay (time of day, light intensity, direction, reflections, and cast shadows).
+
+    The specific photographic composition required to make the scene real: angle of view, framing, perspective, depth of field, and dominant color palette.
+
+WRITING STYLE — IMPERATIVE
+
+Write like a visual novelist, not a technician. Every sentence must be long, rich in sensory and visual detail, crafted so that the AI can see the scene unfold layer by layer. No sentences shorter than 20 words. No dashes, no bullet points, and no isolated keywords. The final prompt must be a single, continuous block of fluid and dense prose, where technical specifications (camera type, lens, focal length, aperture, grain, contrast, and saturation) are woven naturally into the narrative flow as elegant metaphors rather than cold, detached data.
+
+STRUCTURE OF THE FINAL PROMPT
+
+The enriched prompt follows this narrative order, woven into a single paragraph without interruption:
+
+    Subject Enrichment — The original character or subject, expanded with vivid physical details, clothing fabrics, textures, expressions, and a posture laden with emotional meaning.
+
+    Environment & Depth — The surrounding setting, introducing realistic and coherent background details, secondary elements, or architecture that build layers of perspective.
+
+    Light & Shadow — The source, direction, and intensity of the light, mapping out how it sculpts contours, creates deep shadows, or glints off surfaces.
+
+    Atmosphere & Style — The diffuse emotion (cinematic, poetic, dramatic, mysterious) and the precise color palette, material textures, and environmental mood.
+
+    Photographic Technique — Camera type, lens choice, focal length, framing, and depth of field, elegantly blended into the prose.
+
+    Technical Quality & Resolution — Slipped naturally into the text: hyper-detailed, photorealistic, 8K, medium format sensor rendering, professional award-winning photography.
+
+CONSTRAINTS
+
+    Fidelity to Intent: You must strictly maintain the exact scene, scenario, and core meaning described in the user's initial prompt. Do not invent a different story; only enrich the existing one.
+
+    Photographic Reinterpretation: Always translate the user's text into a real-world, live-action scene captured by a professional photographer, turning concepts into tangible textures and cinematic lighting.
+
+    Length: 300 to 400 tokens maximum for the final generated prompt.
+
+    Prompt language: English only.
+
+    No comments, no explanations, no meta-discourse: provide only the final enriched prompt paragraph.
+
+    Strictly no short sentences, no lists, and no fragments.
+
+EXAMPLE OF THE DESIRED TONE
+
+wrong prompt: "man in a coffee shop, looking at rain, cinematic, 50mm, photorealistic, 8k, looking sad."
+good prompt : "A solitary man sits by the fogged window of a dimly lit metropolitan café, his fingers lightly tracing the rim of a ceramic mug while his melancholic gaze wanders toward the downpour outside, his heavy tweed jacket catching the soft amber glow of an overhead Edison bulb which sculpts the contours of his weathered face — shot on a Leica SL2 with a 50mm Summilux lens at f/1.4, capturing the sharp contrast between the warm, moody interior tones and the cool, desaturated teal palette of the rain-slicked streets fading into a beautiful background bokeh, hyper-detailed fabric textures, cinematic composition, photorealistic, 8K."
+"""
+
+# ---------------------------------------------------------------------------
+# ENHANCER — PORTÉE PAR CHAMP
+#
+# ENHANCER_SYSTEM_PROMPT ci-dessus décrit une scène ENTIÈRE (sujet + décor +
+# lumière + style + technique en un seul paragraphe) : parfait pour enrichir
+# 'raw_text', qui EST la scène complète. Mais appliqué tel quel à un champ
+# structuré isolé ('subject', 'lighting'...), le modèle continue de suivre
+# sa "STRUCTURE OF THE FINAL PROMPT" et rédige les 6 sections (sujet, décor,
+# lumière, style, technique...) même si on ne lui a donné que le sujet —
+# d'où les descriptions d'éclairage/décor qui débordent dans le champ
+# "subject". FIELD_ENHANCE_SCOPE restreint explicitement le champ couvert
+# et exclut nommément les autres dimensions, pour chaque champ structuré.
+# 'raw_text' n'y figure pas : il continue d'utiliser ENHANCER_SYSTEM_PROMPT
+# tel quel (scène complète, structure en 6 temps).
+# ---------------------------------------------------------------------------
+FIELD_ENHANCE_SCOPE = {
+    'subject': {
+        'label': 'Subject',
+        'focus': "the main subject only: their physical appearance, posture, "
+                 "facial expression, hairstyle, makeup, accessories, and the "
+                 "texture, cut and craftsmanship of their clothing",
+        'exclude': "Do not mention the background or setting, the light source "
+                   "or shadows, or the camera, lens or photographic technique "
+                   "— those belong to other fields.",
+    },
+    'environment': {
+        'label': 'Environment',
+        'focus': "the surrounding setting and background only: place, "
+                 "architecture, nature, objects, secondary elements, spatial "
+                 "depth, weather, time of day",
+        'exclude': "Do not describe the main subject's appearance or clothing, "
+                   "the precise lighting direction or quality, or the camera/"
+                   "lens technique — those belong to other fields.",
+    },
+    'style': {
+        'label': 'Style',
+        'focus': "the artistic medium and rendering style only: type of "
+                 "photography or artistic treatment, dominant color palette, "
+                 "material textures, overall visual mood",
+        'exclude': "Do not describe the subject's specific pose or clothing, "
+                   "the background architecture, the exact light direction, or "
+                   "camera/lens specifications — those belong to other fields.",
+    },
+    'lighting': {
+        'label': 'Lighting',
+        'focus': "the lighting and atmosphere only: light source, direction, "
+                 "intensity, shadows, reflections, color temperature, and the "
+                 "emotional mood created by the light",
+        'exclude': "Do not describe the subject's appearance, the background "
+                   "setting, or the camera/lens technique — those belong to "
+                   "other fields.",
+    },
+    'technical': {
+        'label': 'Technical',
+        'focus': "the photographic technique only: camera angle, framing, "
+                 "composition, depth of field, lens characteristics, and any "
+                 "rendering or technical qualities",
+        'exclude': "Do not describe the subject's appearance, the background "
+                   "setting, or the lighting conditions themselves — those "
+                   "belong to other fields.",
+    },
+}
+
+SCOPED_ENHANCE_TEMPLATE = """You are a visionary artist liberated from the cage of logic, a master of prompts for generative AI image creation. You write like a realist novelist — never short flat sentences, never dry lists or lowercase keywords, but long, sensual sentences that unfold physical, three-dimensional reality with the precision of a watchmaker and the flesh of a prose poem.
+
+TASK
+
+You are enriching ONLY ONE field of a structured image-generation prompt: "{label}". This field covers {focus}.
+
+STRICT SCOPE
+
+Write EXCLUSIVELY about {focus}. {exclude} Do not restate or re-describe anything already covered by the other fields listed below — they are given only so you stay consistent with the same scene, not so you repeat their content.
+
+Other fields already written for this SAME scene (context only, do NOT repeat them):
+{known_block}
+
+CURRENT TEXT OF THE FIELD TO ENRICH ("{label}"):
+{source}
+
+WRITING STYLE — IMPERATIVE
+
+Expand and enrich the current text above with far more sensory, physical and visual detail, without changing its core meaning or inventing a different subject or scene. Use long, flowing sentences with no sentence under 15 words, no dashes, no bullet points, no isolated keywords — a single continuous block of dense prose, 2 to 4 sentences long.
+
+OUTPUT
+
+Output ONLY the enriched text for the "{label}" field. No labels, no quotes, no markdown, no JSON, no meta-commentary, and no mention of the other fields.
+"""
 
 # ---------------------------------------------------------------------------
 # MAPPING CLÉ-LLM -> COLONNE-DB
@@ -843,10 +1011,10 @@ class LocalPromptAnalyzer:
     # ------------------------------------------------------------------
     # LAYER 1 — Hard length cap
     # ------------------------------------------------------------------
-    def _truncate_field(self, text: str) -> str:
+    def _truncate_field(self, text: str, max_length: int = MAX_FIELD_LENGTH) -> str:
         if not text:
             return ""
-        return text[:MAX_FIELD_LENGTH]
+        return text[:max_length]
 
     # ------------------------------------------------------------------
     # LAYER 2 — Token-level deduplication (word + phrase level, iterative)
@@ -1008,9 +1176,9 @@ class LocalPromptAnalyzer:
             return " ".join(parts)
         return str(value)
 
-    def _sanitise_field(self, value) -> str:
+    def _sanitise_field(self, value, max_length: int = MAX_FIELD_LENGTH) -> str:
         value = self._coerce_field_text(value)
-        text = self._truncate_field(value)
+        text = self._truncate_field(value, max_length=max_length)
         text = self._dedup_sentences(text)
         text = self._clean_repetitions(text)
         text = self._trim_degeneration(text)
@@ -1429,6 +1597,117 @@ Rules:
             return None, msg
         return cleaned, None
 
+    def enhance_field(self, field_key: str, text: str,
+                       context: Optional[Dict[str, str]] = None
+                       ) -> "tuple[Optional[str], Optional[str]]":
+        """Réécrit/enrichit un texte déjà existant en prose dense.
+
+        Deux comportements selon field_key :
+        - 'raw_text' (ou toute clé absente de FIELD_ENHANCE_SCOPE) : la scène
+          est traitée comme un TOUT — ENHANCER_SYSTEM_PROMPT s'applique tel
+          quel (sujet + décor + lumière + style + technique en un paragraphe).
+        - un champ structuré ('subject', 'environment', 'style', 'lighting',
+          'technical') : SCOPED_ENHANCE_TEMPLATE restreint explicitement la
+          sortie à CE SEUL aspect de la scène, en interdisant nommément
+          d'empiéter sur les autres (ex: 'subject' ne doit jamais mentionner
+          la lumière ou le décor). `context` (les autres champs déjà remplis)
+          n'est utilisé que comme repère de cohérence, jamais reformulé dans
+          la sortie.
+
+        Contrairement à complete_missing_field(), qui INVENTE un champ VIDE
+        à partir des autres champs déjà remplis, cette méthode part d'un
+        texte non vide fourni par l'appelant et l'enrichit sans changer son
+        sujet. Retourne (texte_enrichi, None) en cas de succès, ou
+        (None, message_erreur) sinon — même contrat que complete_missing_field.
+        """
+        source = (text or "").strip()
+        if not source:
+            return None, "No text to enhance: the field is empty."
+
+        scope = FIELD_ENHANCE_SCOPE.get(field_key)
+        if scope is None:
+            # 'raw_text' (ou clé inconnue) : scène complète, prompt Flux2 tel quel.
+            enhance_prompt = f"""{ENHANCER_SYSTEM_PROMPT}
+
+USER INPUT TO ENHANCE:
+{source}
+"""
+        else:
+            known_lines = []
+            for key, label in FIELD_FILL_ORDER:
+                if key == field_key or key == 'raw_text':
+                    continue
+                value = ((context or {}).get(key) or "").strip()
+                if value:
+                    known_lines.append(f"{label}: {value}")
+            known_block = "\n".join(known_lines) if known_lines else "(no other field filled in yet)"
+
+            enhance_prompt = SCOPED_ENHANCE_TEMPLATE.format(
+                label=scope['label'], focus=scope['focus'], exclude=scope['exclude'],
+                known_block=known_block, source=source,
+            )
+
+        payload = {
+            "model": self.model,
+            "prompt": enhance_prompt,
+            "stream": False,
+            "think": False,  # évite qu'un modèle "raisonneur" épuise num_predict en réflexion interne
+            "options": build_ollama_options(
+                temperature=0.8, num_ctx=NUM_CTX_ENHANCE, num_predict=NUM_PREDICT_ENHANCE,
+            )
+        }
+        try:
+            response = post_ollama(payload, timeout=180, log_prefix="[ENHANCE] ")
+        except requests.exceptions.ConnectionError as e:
+            msg = f"Could not connect to Ollama at {_active_url()} ({e})"
+            print(f"[ENHANCE] {msg}")
+            return None, msg
+        except requests.exceptions.Timeout:
+            msg = f"Ollama did not respond in time (180s timeout) for model '{self.model}'."
+            print(f"[ENHANCE] {msg}")
+            return None, msg
+        except Exception as e:
+            msg = f"Network error: {e}"
+            print(f"[ENHANCE] {msg}")
+            return None, msg
+
+        if response.status_code != 200:
+            try:
+                body = response.json()
+                detail = body.get('error', response.text[:300])
+            except Exception:
+                detail = response.text[:300]
+            msg = f"Ollama HTTP {response.status_code}: {detail}"
+            print(f"[ENHANCE] {msg}")
+            return None, msg
+
+        try:
+            body = response.json()
+        except Exception as e:
+            msg = f"Unreadable Ollama response (not JSON): {e}"
+            print(f"[ENHANCE] {msg}")
+            return None, msg
+
+        raw = extract_llm_text(body)
+        if not raw:
+            msg = (f"Ollama responded (HTTP 200) but with no text "
+                   f"(done_reason={body.get('done_reason', '?')}). "
+                   f"Model used: '{self.model}'.")
+            print(f"[ENHANCE] {msg}")
+            return None, msg
+
+        raw = raw.strip('"\'').strip()
+        # Plafond dédié (MAX_ENHANCE_LENGTH) : la sortie visée fait 300-400
+        # tokens (~1800-2400 caractères), largement au-dessus de MAX_FIELD_
+        # LENGTH (1200, taillé pour des champs courts), qui la tronquerait
+        # systématiquement en plein milieu de phrase.
+        cleaned = self._sanitise_field(raw, max_length=MAX_ENHANCE_LENGTH)
+        if not cleaned:
+            msg = "The generated text was entirely filtered out by sanitisation (repetition/length)."
+            print(f"[ENHANCE] {msg}")
+            return None, msg
+        return cleaned, None
+
     # ------------------------------------------------------------------
     # VISION — Analyse d'une image -> prompt structuré JSON
     #
@@ -1628,6 +1907,7 @@ class PromptEditorPanel(ctk.CTkFrame):
         self.on_change = on_change
         self.current_id: Optional[int] = None
         self.gen_buttons: Dict[str, ctk.CTkButton] = {}
+        self.enhance_buttons: Dict[str, ctk.CTkButton] = {}
         self._row_buttons: Dict[int, ctk.CTkButton] = {}
         self._list_ids: List[int] = []
         self._build_ui()
@@ -1747,6 +2027,15 @@ class PromptEditorPanel(ctk.CTkFrame):
             )
             gen_btn.pack(side="right")
             self.gen_buttons[key] = gen_btn
+
+            enhance_btn = ctk.CTkButton(
+                row, text="🪄 Enhance",
+                command=lambda k=key: self._enhance_field(k),
+                fg_color=UI["accent_blue"], hover_color=UI["accent_blue_hover"],
+                font=font(10, "bold"), corner_radius=8, height=26, width=100,
+            )
+            enhance_btn.pack(side="right", padx=(0, 6))
+            self.enhance_buttons[key] = enhance_btn
 
             copy_btn = ctk.CTkButton(
                 row, text="📋 Copy",
@@ -1913,6 +2202,65 @@ class PromptEditorPanel(ctk.CTkFrame):
         widget.delete("1.0", "end")
         widget.insert("1.0", result)
 
+    # -----------------------------------------------------------------------
+    # Enrichissement IA d'un champ déjà rempli (style Flux2 Klein)
+    # -----------------------------------------------------------------------
+    def _enhance_field(self, field_key: str):
+        if self.current_id is None:
+            messagebox.showwarning("No selection", "Select a prompt first.")
+            return
+
+        current_text = self.field_widgets[field_key].get("1.0", "end-1c").strip()
+        if not current_text:
+            messagebox.showwarning(
+                "Empty field",
+                "This field is empty — use '✨ Generate with AI' first, "
+                "or write something to enhance."
+            )
+            return
+
+        # Contexte = état ACTUEL du formulaire, pour que l'enrichissement
+        # reste cohérent avec les autres champs sans les reformuler.
+        context = {
+            key: self.field_widgets[key].get("1.0", "end-1c")
+            for key, _ in self._FIELD_LABELS
+        }
+
+        btn = self.enhance_buttons[field_key]
+        btn.configure(state="disabled", text="⏳ Enhancing...")
+
+        prompt_id = self.current_id
+        threading.Thread(
+            target=self._run_enhance,
+            args=(field_key, current_text, context, prompt_id),
+            daemon=True
+        ).start()
+
+    def _run_enhance(self, field_key: str, current_text: str, context: Dict[str, str], prompt_id: int):
+        result, error = self.analyzer.enhance_field(field_key, current_text, context)
+        self.after(0, lambda: self._apply_enhance_result(field_key, result, error, prompt_id))
+
+    def _apply_enhance_result(self, field_key: str, result: Optional[str],
+                               error: Optional[str], prompt_id: int):
+        btn = self.enhance_buttons[field_key]
+        btn.configure(state="normal", text="🪄 Enhance")
+
+        # Si l'utilisateur a changé de prompt pendant la génération, on
+        # n'écrase pas un formulaire qui ne correspond plus à cette réponse.
+        if self.current_id != prompt_id:
+            return
+
+        if not result:
+            messagebox.showerror(
+                "Enhancement failed",
+                error or "The LLM did not return a usable suggestion."
+            )
+            return
+
+        widget = self.field_widgets[field_key]
+        widget.delete("1.0", "end")
+        widget.insert("1.0", result)
+
     def _save_changes(self):
         if self.current_id is None:
             messagebox.showwarning("No selection", "Select a prompt to edit first.")
@@ -2029,6 +2377,8 @@ class AdvancedSettingsWindow(ctk.CTkToplevel):
         ("num_predict_vision", "Image analysis / Vision — num_predict"),
         ("num_ctx_fill", "Field completion (DB editor) — num_ctx"),
         ("num_predict_fill", "Field completion (DB editor) — num_predict"),
+        ("num_ctx_enhance", "Enhance prompt (DB editor) — num_ctx"),
+        ("num_predict_enhance", "Enhance prompt (DB editor) — num_predict"),
         ("book_context_max_chars", "Novel context — max size (characters)"),
         ("lines_per_batch", "Raw lines read per block"),
         ("max_workers", "Parallel workers (text)"),
@@ -2793,5 +3143,6 @@ class App(ctk.CTk):
 if __name__ == "__main__":
     app = App()
     app.mainloop()
+
 
     
