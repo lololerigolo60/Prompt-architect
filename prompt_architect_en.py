@@ -22,21 +22,6 @@ try:
 except ImportError:
     _PIL_AVAILABLE = False
 
-# Attributs fixes de l'onglet "Character" (menus déroulants) — externalisés
-# dans character_attributes.py pour pouvoir être édités/étendus sans toucher
-# au reste de l'application (ajout d'une race, d'une pose, d'un accessoire...).
-try:
-    from character_attributes import CHARACTER_ATTRIBUTE_FIELDS
-except ImportError:
-    messagebox_msg = (
-        "character_attributes.py is missing.\n\n"
-        "This file must be placed next to prompt_architect.py — it contains "
-        "all the fixed dropdown attributes for the Character tab "
-        "(gender, age, eye colour, hairstyle, pose, expression, etc.)."
-    )
-    print(f"[STARTUP ERROR] {messagebox_msg}")
-    CHARACTER_ATTRIBUTE_FIELDS = []
-
 # --- THEME (interface moderne) -------------------------------------------
 ctk.set_appearance_mode("dark")
 ctk.set_default_color_theme("blue")
@@ -2527,9 +2512,29 @@ class CharacterBuilderPanel(ctk.CTkFrame):
     """
 
     # (clé d'attribut affiché au LLM, libellé UI, valeurs proposées dans le menu déroulant)
-    # -> défini dans character_attributes.py (fichier externe, modifiable
-    #    indépendamment de l'application principale).
-    _ATTRIBUTE_FIELDS = CHARACTER_ATTRIBUTE_FIELDS
+    _ATTRIBUTE_FIELDS = [
+        ("Gender", "Gender", ["Woman", "Man", "Non-binary", "Androgynous"]),
+        ("Age", "Age", [
+            "Child (5-10)", "Teenager (13-17)", "Young adult (18-25)",
+            "Adult (26-40)", "Middle-aged (41-60)", "Elderly (60+)",
+        ]),
+        ("Eye colour", "Eye colour", [
+            "Blue", "Green", "Brown", "Hazel", "Grey", "Amber", "Black", "Heterochromia",
+        ]),
+        ("Skin tone", "Skin tone", [
+            "Fair", "Pale", "Olive", "Tan", "Deep", "Dark", "Ashen/sickly",
+        ]),
+        ("Hair colour", "Hair colour", [
+            "Black", "Brown", "Chestnut", "Blond", "Red", "Grey/Silver", "White", "Dyed (vivid colour)",
+        ]),
+        ("Haircut", "Haircut", [
+            "Long and straight", "Long and curly", "Bob", "Short", "Shaved/buzzcut",
+            "Bun", "Braided", "Undercut", "Bald",
+        ]),
+        ("Accessory", "Accessory", [
+            "None", "Glasses", "Cigarette", "Brooch", "Hat", "Jewellery", "Mask", "Scarf", "Gloves",
+        ]),
+    ]
 
     def __init__(self, master, db: PromptDatabase, analyzer: "LocalPromptAnalyzer",
                  on_change: Optional[callable] = None):
