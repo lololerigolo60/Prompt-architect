@@ -1,0 +1,12 @@
+# Environnement virtuel Python
+venv/
+
+# Fichiers compilés Python
+__pycache__/
+*.pyc
+
+# Base de données runtime (vides ou créées à l'usage)
+*.db
+
+# Réglages machine (chemins locaux)
+settings_vram.json

@@ -838,4 +838,3 @@ NODE_DISPLAY_NAME_MAPPINGS = {
     "PromptArchitectAnalyze": "🔬 Prompt Architect — Analyze & Save",
     "PromptArchitectStats":   "📊 Prompt Architect — Stats",
 }
-
