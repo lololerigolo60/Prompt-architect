@@ -232,7 +232,7 @@ const NODES = [
    desc:"Profils HARDWARE_PROFILES : num_ctx/num_predict par type d'appel, taille du contexte roman, lignes par bloc, workers texte/vision. Purge VRAM (keep_alive:0) entre les blocs."},
   {id:"github", col:5, row:2, label:"Dépôt GitHub", sub:"lololerigolo60/Prompt-architect",
    files:["https://github.com/lololerigolo60/Prompt-architect"], issues:["REL-01"],
-   desc:"29 commits du 2026-07-25 au 2026-07-27 (HEAD abc70bb). Le dossier local n'est PAS un dépôt git et a dérivé du HEAD : tous les fichiers principaux diffèrent, tools/ et réglages jamais versionnés (REL-01)."},
+   desc:"29 commits du 2026-07-25 au 2026-07-27 (HEAD abc70bb), puis commits du 2026-12-21 (correctifs, carte système, renommage + .gitignore + manuels FR). Le dossier local est un dépôt git suivant origin/main depuis le 2026-12-21 (REL-01 corrigé) ; fichiers runtime exclus via .gitignore."},
 
   /* ---- Colonne 6 : Outils compagnons ---- */
   {id:"node-random", col:6, row:0, label:"Node : PromptArchitectRandom", sub:"ComfyUI",
@@ -326,9 +326,9 @@ const ISSUES = [
   {id:"BUG-04", sev:"basse", etat:"corrigé", tab:"bugs", titre:"Blocs découpés en lignes, pas en tokens",
    desc:"Des lignes très longues pouvaient dépasser num_ctx_detect ; Ollama tronquait silencieusement → prompts perdus sans erreur. Corrigé le 2026-12-21 : split_into_blocks() plafonne chaque bloc en caractères (≈3 car./token, moins 2048 tokens d'instructions) et découpe au caractère les lignes surdimensionnées. Testé : non-régression sur contenu normal (blocs identiques à l'ancien algorithme), ligne de 250 000 caractères découpée en tranches, cas limites OK.",
    loc:"prompt_architect_en.py — split_into_blocks(), _load_file()", boxes:["loadfile"]},
-  {id:"REL-01", sev:"haute", etat:"ouvert", tab:"bugs", titre:"Pas de dépôt git local ; dérive par rapport à GitHub",
-   desc:"Le dossier local n'est pas un dépôt git ; tous les fichiers principaux diffèrent du HEAD abc70bb (2026-07-27). tools/, settings_vram.json, prompt_factory.db et 2 PDF français ne sont jamais versionnés. Aucun retour en arrière possible. Vérifié par hachages + git ls-files sur un clone.",
-   loc:"tout le dossier D:\\prompt architect", boxes:["app","github","startup"]},
+   {id:"REL-01", sev:"haute", etat:"corrigé", tab:"bugs", titre:"Dépôt git local et synchronisation GitHub",
+    desc:"Corrigé le 2026-12-21 : dépôt git initialisé dans D:\\prompt architect (branche main suivant origin/main) ; état de travail poussé sur GitHub (correctifs, carte, renommage, manuels FR, .gitignore). Restent exclus volontairement (runtime/machine) : venv/, __pycache__/, prompt_factory.db, settings_vram.json.",
+    loc:"tout le dossier D:\\prompt architect", boxes:["app","github","startup"]},
   {id:"REL-02", sev:"moyenne", etat:"ouvert", tab:"bugs", titre:"Aucun test automatisé",
    desc:"Aucun fichier de test dans le dépôt ni localement. Toute régression est détectée à la main.",
    loc:"—", boxes:["app"]},
@@ -578,7 +578,7 @@ document.getElementById("cnt-sec").classList.toggle("zero", openSec === 0);
 
 document.getElementById("view-bugs").innerHTML =
   `<h2>Bugs & problèmes d'engineering (${openBugs} ouverts)</h2>
-    <p class="note">Mêmes IDs que dans <code>docs/SYSTEM_MAP.md</code> §12. Cliquez sur un ID pour voir la boîte concernée sur la carte. Les bugs de code (BUG-01..04) ont été traités le 2026-12-21 : BUG-01 écarté (faux positif vérifié), BUG-02/03/04 corrigés et testés. Les REL-01..04 (dépôt/process) restent ouverts.</p>` +
+    <p class="note">Mêmes IDs que dans <code>docs/SYSTEM_MAP.md</code> §12. Cliquez sur un ID pour voir la boîte concernée sur la carte. Les bugs de code (BUG-01..04) ont été traités le 2026-12-21 : BUG-01 écarté (faux positif vérifié), BUG-02/03/04 corrigés et testés. REL-01 (dépôt git) a été résolu le 2026-12-21 ; REL-02..04 restent ouverts.</p>` +
   issueTable(ISSUES.filter(i => i.tab === "bugs"));
 
 document.getElementById("view-sec").innerHTML =

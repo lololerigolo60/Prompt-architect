@@ -3,7 +3,7 @@
 Carte de référence du projet `D:\prompt architect`. Elle décrit ce que le code fait aujourd'hui, pas ce que les noms ou les anciennes documentations laissent croire.
 
 **État décrit :** dossier `D:\prompt architect` en date du 2026-12-21.
-**Versionnement :** le dossier local **n'est pas un dépôt git**. Le dépôt distant est <https://github.com/lololerigolo60/Prompt-architect> (29 commits, du `cda6157` 2026-07-25 au `abc70bb` 2026-07-27). Tous les fichiers principaux locaux **diffèrent** du dernier commit GitHub (modifications postérieures, jamais commitées — voir REL-01). Cette carte décrit donc l'arbre de travail local non versionné.
+**Versionnement :** le dossier local **est un dépôt git** (initialisé le 2026-12-21) qui suit `main` sur <https://github.com/lololerigolo60/Prompt-architect>. GitHub a été synchronisé avec l'état de travail le 2026-12-21 : correctifs de bugs, cette carte, les manuels français et le renommage `node pour comfyui` ont été poussés ; les fichiers runtime sont exclus par `.gitignore` (`venv/`, `__pycache__/`, `*.db`, `settings_vram.json`). REL-01 est résolu.
 **Aucun mot de passe, clé, jeton ou donnée personnelle** n'est reproduit dans cette carte. Le seul chemin machine présent est `last_db_path` dans `settings_vram.json` (un chemin de fichier local, sans donnée sensible).
 
 Fichiers principaux :
@@ -33,7 +33,7 @@ Fichiers principaux :
 | Une décision de sécurité | §3 + onglet Security de la page HTML |
 | anything else | §13 (non vérifié) si tu ne peux pas confirmer |
 
-Pour l'historique git des fichiers : exécuter `node docs/tools/update-map-history.js --repo <chemin-d'un-dépôt-git>`. Le script met à jour le tableau de l'§13 ici et le bloc `map-history` dans la page HTML. Le dossier local n'étant pas un dépôt git, préciser `--repo` pointant vers un clone de GitHub (ou faire `git init` + commit local — recommandé, voir REL-01).
+Pour l'historique git des fichiers : exécuter `node docs/tools/update-map-history.js` (le dossier local est un dépôt git depuis le 2026-12-21) ou `--repo <chemin-d'un-dépôt-git>` pour un autre dépôt. Le script met à jour le tableau de l'§13 ici et le bloc `map-history` dans la page HTML.
 
 ---
 
@@ -294,7 +294,7 @@ Index : `idx_subject` (:811-813). Table `sqlite_sequence` : technique (AUTOINCRE
 
 ## 12. Registre des problèmes
 
-IDs identiques dans `SYSTEM_MAP.md` et `system-map.html`. Un problème corrigé reste listé avec son statut et la date (pas de commit possible tant que REL-01 n'est pas résolu).
+IDs identiques dans `SYSTEM_MAP.md` et `system-map.html`. Un problème corrigé reste listé avec son statut, la date et la référence du commit (dépôt git disponible depuis le 2026-12-21).
 
 | ID | Sévérité | Description | Emplacement | Statut |
 |---|---|---|---|---|
@@ -302,7 +302,7 @@ IDs identiques dans `SYSTEM_MAP.md` et `system-map.html`. Un problème corrigé 
 | BUG-02 | Moyenne | L'outil résumé cassait la liste des modèles : `models_dict['models']` supposait un dict, alors que `ollama.list()` renvoie un objet pydantic depuis ollama ≥ 0.3 → « Erreur Connexion ». **Corrigé le 2026-12-21** : `load_models()` gère les deux formes (dict et objets pydantic) ; les deux formats testés hors ligne (résultat attendu OK). Validation manuelle avec un vrai serveur reste à faire (§13). | `tools/résumé un texte littéraire/app.py` — `load_models()` | **Corrigé (2026-12-21)** |
 | BUG-03 | Moyenne | L'outil résumé mettait à jour des widgets Tkinter depuis le thread asyncio de travail (`progress_bar.set`, `result_text.insert`, `update_status`, `reset_ui`) — Tkinter n'est pas thread-safe. **Corrigé le 2026-12-21** : file `_ui_queue` + polling `self.after(100 ms)` (même pattern que `_log_queue` de l'app principale) ; lecture des combos (`model_combo`, `lang_combo`, `file_path`) déplacée dans le thread principal avant le lancement du worker. Testé : 101 messages postés depuis un thread, appliqués proprement par la file. | `app.py` — `_post`, `_poll_ui_queue`, `start_analysis_thread` | **Corrigé (2026-12-21)** |
 | BUG-04 | Basse | Les blocs de texte étaient découpés en **lignes** (`lines_per_batch`) sans contrôle de taille : des lignes très longues pouvaient dépasser `num_ctx_detect` → troncature silencieuse par Ollama. **Corrigé le 2026-12-21** : nouvelle fonction `split_into_blocks()` — plafonne chaque bloc à ≈3×(`num_ctx_detect`−2048) caractères et découpe au caractère les lignes surdimensionnées. Testé : non-régression sur contenu normal (blocs identiques à l'ancien algorithme), ligne unique de 250 000 caractères → 3 tranches sans perte, cas limites (vide, blancs, budget exact) OK. | `prompt_architect_en.py` — `split_into_blocks()`, `_load_file()` | **Corrigé (2026-12-21)** |
-| REL-01 | Haute | Le dossier local n'est **pas** un dépôt git et a dérivé de GitHub : tous les fichiers principaux diffèrent du HEAD `abc70bb` (2026-07-27) ; dossier `node for comfyui` renommé `node pour comfyui` en local ; fichiers locaux jamais versionnés (`tools/`, `settings_vram.json`, `prompt_factory.db`, 2 PDF français, `venv`, `__pycache__`). Aucun retour en arrière possible. **Vérifié par hachages et `git ls-files`.** | tout le dossier | Ouvert |
+| REL-01 | Haute | ~~Pas de dépôt git local ; dérive par rapport à GitHub~~ **Résolu (2026-12-21)** : dépôt git initialisé dans `D:\prompt architect`, branche `main` suivant `origin/main` ; l'état de travail a été poussé sur GitHub (correctifs BUG-02/03/04, carte système, manuels français, renommage `node pour comfyui`) ; `tools/` désormais versionné. Restent exclus volontairement (runtime/machine, via `.gitignore`) : `venv/`, `__pycache__/`, `prompt_factory.db`, `settings_vram.json`. | tout le dossier | **Corrigé (2026-12-21)** |
 | REL-02 | Moyenne | Aucun test automatisé dans le dépôt ni localement. | — | Ouvert |
 | REL-03 | Moyenne | Dépendances non épinglées : `run.bat` installe les dernières versions à chaque lancement (+ `pip install --upgrade pip`, réseau requis) ; l'outil résumé installe dans le Python système (c'est ce qui expose BUG-02). Pas de `requirements.txt`. | `run.bat:47-60` ; `tools/.../run.bat:15-27` | Ouvert |
 | REL-04 | Basse | `settings_vram.json` → `last_db_path` vers `D:\prompter_aléatoire_DB\sauvegarde db\prompt_factory - Copie (2).db`, **chemin inexistant** (vérifié) → repli silencieux sur `prompt_factory.db` vide (0 ligne). La banque de prompts réelle est introuvable sur cette machine. | `settings_vram.json`, `prompt_architect_en.py:2900-2909` | Ouvert |
@@ -331,7 +331,7 @@ IDs identiques dans `SYSTEM_MAP.md` et `system-map.html`. Un problème corrigé 
 **Prochaine revue :** 2027-03-21 (trimestrielle) ou à tout changement de la surface réseau/fichiers.
 
 ### Historique git (dépôt GitHub, 29 commits)
-Le dossier local n'est pas un dépôt git ; l'historique ci-dessous vient d'un clone de <https://github.com/lololerigolo60/Prompt-architect> (HEAD `abc70bb`). Tous les fichiers principaux locaux sont **postérieurs** au HEAD (REL-01).
+L'historique ci-dessous a été cartographié depuis un clone de <https://github.com/lololerigolo60/Prompt-architect> (HEAD `abc70bb`). Le dossier local est depuis le 2026-12-21 un dépôt git synchronisé avec GitHub (REL-01 résolu) ; les commits du 2026-12-21 (correctifs, carte, renommage) ne figurent pas dans ce tableau — régénérer avec `node docs/tools/update-map-history.js` pour les inclure.
 
 <!-- MAP-HISTORY:BEGIN -->
 _Généré par `docs/tools/update-map-history.js` le 2026-12-21 — dépôt : HEAD `abc70bb` (2026-07-27)._
@@ -364,4 +364,5 @@ Commits du dépôt (récent → ancien) : `abc70bb Clarify requirements for Olla
 |---|---|
 | 2026-12-21 | Création initiale : cartographie complète du dossier local (app 3641 lignes, node ComfyUI, outil résumé, scripts, base, réglages), registre BUG-01..05 / REL-01..04 / SEC-01..04, bugs BUG-01 reproduit, historique git depuis le clone GitHub. |
 | 2026-12-21 | Suppression de BUG-05 : l'utilisateur a confirmé que `gemma4:31b` est bien installé (vérifié via `ollama list`). Faux positif écarté ; registre réduit à BUG-01..04. |
-| 2026-12-21 | Correction des bugs restants à la demande de l'utilisateur : **BUG-01** vérifié comme faux positif (`reset_ids` testé directement sur le venv — le SQL `OFFSET NULL` documenté n'existait pas dans le code) ; **BUG-02** corrigé (`load_models` gère dict et pydantic, testé dans les deux formats) ; **BUG-03** corrigé (`_ui_queue` + polling `after`, combos lus dans le thread principal, testé) ; **BUG-04** corrigé (`split_into_blocks` avec plafond en caractères, non-régression + cas limites testés). Carte (MD + HTML) mise à jour : plus aucun bug ouvert. |
+| 2026-12-21 | Correction des bugs restants à la demande de l'utilisateur : **BUG-01** vérifié comme faux positif (`reset_ids` testé directement sur le venv — le SQL `OFFSET NULL` documenté n'existait pas dans le code) ; **BUG-02** corrigé (`load_models` gère dict et pydantic, testé dans les deux formats) ; **BUG-03** corrigé (`_ui_queue` + polling `after`, combos lus dans le thread principal, testé) ; **BUG-04** corrigé (`split_into_blocks` avec plafond en caractères, non-régression + cas limites testés). Carte (MD + HTML) mise à jour : plus aucun bug de code ouvert. |
+| 2026-12-21 | **REL-01 résolu** : dépôt git initialisé dans le dossier local (branche `main` → `origin/main`) et GitHub synchronisé (commits poussés : correctifs, carte système, renommage + `.gitignore` + manuels FR). Fichiers GitHub-only restaurés localement (`LICENSE`, `README.md`, captures d'écran, `readme.txt` détaillé) ; manuel EN local commité (l'ancienne version GitHub reste dans l'historique). Registre : plus que REL-02..04 ouverts. |
