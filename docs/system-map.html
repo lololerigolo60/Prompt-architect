@@ -1,0 +1,596 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Prompt Architect — Carte système</title>
+<script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+<style>
+  :root{
+    --bg:#1c2027; --sidebar:#15191f; --panel:#20242c; --border:#2e3440;
+    --text:#e5e7eb; --muted:#9ca3af;
+    --blue:#3b82f6; --purple:#a855f7; --green:#22c55e; --orange:#f59e0b; --red:#ef4444;
+  }
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--text);
+    font-family:"Segoe UI",system-ui,sans-serif;font-size:14px}
+  header{display:flex;align-items:center;gap:14px;padding:10px 16px;background:var(--sidebar);
+    border-bottom:1px solid var(--border);flex-wrap:wrap}
+  header h1{font-size:16px;margin:0;font-weight:600;white-space:nowrap}
+  header h1 span{color:var(--blue)}
+  .tabs{display:flex;gap:6px}
+  .tabs button{background:var(--panel);color:var(--muted);border:1px solid var(--border);
+    border-radius:8px;padding:6px 12px;cursor:pointer;font-size:13px}
+  .tabs button.active{color:#fff;border-color:var(--blue);background:#243044}
+  .tabs button .count{display:inline-block;margin-left:6px;background:var(--red);color:#fff;
+    border-radius:10px;padding:0 7px;font-size:11px;font-weight:700}
+  .tabs button .count.zero{background:#374151}
+  #search{flex:1;min-width:160px;max-width:320px;background:var(--panel);border:1px solid var(--border);
+    color:var(--text);border-radius:8px;padding:6px 10px;font-size:13px}
+  #search::placeholder{color:var(--muted)}
+  #fitbtn{background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:8px;
+    padding:6px 12px;cursor:pointer;font-size:13px;white-space:nowrap}
+  #fitbtn:hover{border-color:var(--blue)}
+  main{display:flex;height:calc(100% - 53px)}
+  #mapwrap{flex:1;position:relative;overflow:hidden}
+  svg{width:100%;height:100%;display:block;cursor:grab}
+  svg.panning{cursor:grabbing}
+  .node rect{fill:var(--panel);stroke:var(--border);stroke-width:1.5;rx:10}
+  .node.sel rect{stroke:var(--blue);stroke-width:2.5}
+  .node.dim{opacity:.18}
+  .node text{fill:var(--text);pointer-events:none}
+  .node .lbl{font-size:12.5px;font-weight:600}
+  .node .sub{font-size:10.5px;fill:var(--muted)}
+  .node .colhead{font-size:13px;font-weight:700;fill:var(--muted);text-transform:uppercase;
+    letter-spacing:.08em}
+  .node .badge{font-size:10px;font-weight:700;fill:#fff}
+  .link{fill:none;stroke-width:1.8;opacity:.75}
+  .link.hidden{display:none}
+  .legend{position:absolute;left:12px;bottom:12px;background:rgba(21,25,31,.92);
+    border:1px solid var(--border);border-radius:10px;padding:10px 12px;font-size:12px}
+  .legend h3{margin:0 0 6px;font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+  .legend label{display:flex;align-items:center;gap:7px;margin:4px 0;cursor:pointer;user-select:none}
+  .legend .swatch{width:22px;height:4px;border-radius:2px;display:inline-block}
+  .legend .hint{color:var(--muted);margin-top:8px;font-size:11px;max-width:230px}
+  #panel{width:340px;background:var(--sidebar);border-left:1px solid var(--border);
+    padding:16px;overflow-y:auto;display:none}
+  #panel.open{display:block}
+  #panel h2{font-size:15px;margin:0 0 4px}
+  #panel .role{color:var(--blue);font-size:12px;margin-bottom:10px}
+  #panel p{color:var(--text);font-size:13px;line-height:1.5;margin:8px 0}
+  #panel .files{font-family:Consolas,monospace;font-size:12px;color:var(--muted);
+    background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:8px;margin:8px 0;
+    word-break:break-all}
+  #panel .issue{display:block;margin:6px 0;padding:8px;border-radius:8px;border:1px solid var(--border);
+    background:var(--panel);font-size:12.5px}
+  #panel .issue b{color:var(--red)}
+  #panel .close{float:right;background:none;border:none;color:var(--muted);cursor:pointer;font-size:16px}
+  .tabview{display:none;height:100%;overflow-y:auto;padding:20px 28px}
+  .tabview.active{display:block}
+  .tabview h2{margin-top:0}
+  table.issues{border-collapse:collapse;width:100%;max-width:1100px}
+  table.issues th{color:var(--muted);text-align:left;font-size:12px;text-transform:uppercase;
+    letter-spacing:.05em;padding:8px 10px;border-bottom:1px solid var(--border)}
+  table.issues td{padding:9px 10px;border-bottom:1px solid var(--border);font-size:13px;
+    vertical-align:top;line-height:1.45}
+  table.issues td.id{font-family:Consolas,monospace;font-weight:700;white-space:nowrap;cursor:pointer;
+    color:var(--blue)}
+  table.issues td.id:hover{text-decoration:underline}
+  .sev{display:inline-block;padding:1px 8px;border-radius:10px;font-size:11px;font-weight:700}
+  .sev.haute,.sev.critique{background:var(--red);color:#fff}
+  .sev.moyenne{background:var(--orange);color:#111}
+  .sev.basse,.sev.info{background:#374151;color:var(--text)}
+  .sev.bon{background:var(--green);color:#052e16}
+  .st{font-size:11px;font-weight:700;padding:1px 8px;border-radius:10px}
+  .st.ouvert{background:#7f1d1d;color:#fecaca}
+  .st.accepte,.st.bon,.st.corrigé{background:#14532d;color:#bbf7d0}
+  .note{color:var(--muted);font-size:12.5px;max-width:900px;line-height:1.5}
+  code{font-family:Consolas,monospace;background:var(--panel);padding:1px 5px;border-radius:5px;font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Prompt Architect <span>· carte système</span></h1>
+  <div class="tabs">
+    <button id="tab-map" class="active" onclick="showTab('map')">Carte</button>
+    <button id="tab-bugs" onclick="showTab('bugs')">Bugs <span class="count" id="cnt-bugs"></span></button>
+    <button id="tab-sec" onclick="showTab('sec')">Sécurité <span class="count" id="cnt-sec"></span></button>
+  </div>
+  <input id="search" type="search" placeholder="Rechercher un fichier, un écran, un bug… (Échap pour effacer)">
+  <button id="fitbtn" onclick="fitToScreen()">Ajuster à l'écran</button>
+</header>
+<main>
+  <div id="mapwrap">
+    <svg id="map"></svg>
+    <div class="legend" id="legend">
+      <h3>Types de liens</h3>
+      <div id="legend-items"></div>
+      <div class="hint">Clic sur une boîte = détails. Molette = zoom. Glisser = déplacer. Échap = tout effacer.</div>
+    </div>
+  </div>
+  <aside id="panel"></aside>
+  <div id="view-bugs" class="tabview"></div>
+  <div id="view-sec" class="tabview"></div>
+</main>
+
+<script>
+/* =====================================================================
+   DONNÉES — tableaux simples en tête de script.
+   Éditer ici pour faire évoluer la carte. Les IDs de problèmes doivent
+   rester identiques à docs/SYSTEM_MAP.md (§12).
+   ===================================================================== */
+
+const COLUMNS = [
+  "Démarrage & réglages",
+  "Entrées",
+  "Écrans principaux",
+  "Chaîne IA",
+  "Stockage",
+  "Services externes",
+  "Outils compagnons"
+];
+
+const LINK_TYPES = {
+  flux:     {label:"Flux de traitement",        color:"#3b82f6"},
+  donnees:  {label:"Données / base",            color:"#22c55e"},
+  http:     {label:"Appels HTTP (Ollama)",      color:"#a855f7"},
+  reglages: {label:"Réglages / contrôle",       color:"#f59e0b"}
+};
+
+const NODES = [
+  /* ---- Colonne 0 : Démarrage & réglages ---- */
+  {id:"runbat", col:0, row:0, label:"run.bat", sub:"Lanceur",
+   files:["run.bat"], issues:[],
+   desc:"Crée le venv s'il manque, met pip à jour (réseau à chaque lancement), installe customtkinter/requests/Pillow si absents, puis lance l'application. C'est le seul mode de lancement documenté."},
+  {id:"startup", col:0, row:1, label:"Démarrage App()", sub:"prompt_architect_en.py",
+   files:["prompt_architect_en.py:2884-2898"], issues:["REL-01","REL-04"],
+   desc:"Ouvre la base mémorisée (sinon repli silencieux sur prompt_factory.db), crée l'analyseur, construit l'UI, recharge la liste des modèles depuis Ollama. Fermeture propre : db.close() au clic sur la croix."},
+  {id:"settings", col:0, row:2, label:"settings_vram.json", sub:"Réglages persistés",
+   files:["settings_vram.json","prompt_architect_en.py:210,285-340"], issues:["REL-04"],
+   desc:"Profil VRAM, URL Ollama, mode API (native/openai), dernière base ouverte. Actuellement : profil 32gb, mode native, et last_db_path pointe vers un fichier ABSENT (d'où le repli sur une base vide)."},
+  {id:"advanced", col:0, row:3, label:"AdvancedSettingsWindow", sub:"Fenêtre réglages",
+   files:["prompt_architect_en.py:2709-2880"], issues:[],
+   desc:"URL Ollama, mode API, test de connexion, 14 valeurs numériques (contextes, workers, lignes par bloc). « Apply » passe le profil en Custom et persiste dans settings_vram.json."},
+
+  /* ---- Colonne 1 : Entrées ---- */
+  {id:"txtin", col:1, row:0, label:"Fichier .txt", sub:"Prompts bruts",
+   files:["prompt_architect_en.py:3417-3453"], issues:[],
+   desc:"Texte brut choisi par l'utilisateur (utf-8/latin-1/cp1252). Découpé en blocs de lines_per_batch lignes, sans contrôle de taille en tokens."},
+  {id:"bookin", col:1, row:1, label:"Contexte roman", sub:".txt optionnel",
+   files:["prompt_architect_en.py:3370-3412"], issues:[],
+   desc:"Résumé + fiches personnages/lieux d'un roman, tronqué à book_context_max_chars, injecté comme section « NOVEL CONTEXT » dans les passes 1 et 2 pour la cohérence."},
+  {id:"imgin", col:1, row:2, label:"Images", sub:".jpg .png .webp .bmp .tiff",
+   files:["prompt_architect_en.py:133,3458-3502"], issues:[],
+   desc:"Image unique ou dossier complet (scan récursif). Encodées en base64 pour le modèle vision."},
+  {id:"attrs", col:1, row:3, label:"character_attributes.py", sub:"Dropdowns Character",
+   files:["character_attributes.py"], issues:[],
+   desc:"Liste figée des attributs du formulaire Character (genre, âge, hybride animal, yeux, peau, cheveux, coupe, accessoire, pose, expression). Aucune logique. Si le fichier manque, l'app démarre quand même."},
+
+  /* ---- Colonne 2 : Écrans principaux ---- */
+  {id:"app", col:2, row:0, label:"App (fenêtre principale)", sub:"prompt_architect_en.py:2883",
+   files:["prompt_architect_en.py:2883-3641"], issues:["REL-01","REL-02"],
+   desc:"Fenêtre 1280x1180 « Prompt Architect Pro — RTX 5090 Ultra-Long Edition ». Sidebar + 3 onglets (Analysis, Database, Character). Journal temps réel via une file (_log_queue) lue par le thread Tk — jamais de mise à jour directe de widgets depuis un worker."},
+  {id:"sidebar", col:2, row:1, label:"Sidebar", sub:"Boutons & combos",
+   files:["prompt_architect_en.py:3072-3281"], issues:[],
+   desc:"Boutons base (New/Load/Save as), profil VRAM, Advanced settings, combos modèles texte+vision, Refresh models, Unload model, actions d'analyse (fichier, contexte roman, image, dossier), mix aléatoire, clear/copy."},
+  {id:"editor", col:2, row:2, label:"Éditeur Database", sub:"PromptEditorPanel",
+   files:["prompt_architect_en.py:2057-2529"], issues:["BUG-01"],
+   desc:"Recherche, liste (300 récents), formulaire 6 champs, Generate/Enhance par champ (IA), Save, Delete, Delete range, et « Reset IDs » — vérifié fonctionnel le 2026-12-21 (l'ancien BUG-01 était un faux positif : le SQL OFFSET NULL documenté n'existait pas dans le code)."},
+  {id:"chartab", col:2, row:3, label:"Onglet Character", sub:"CharacterBuilderPanel",
+   files:["prompt_architect_en.py:2531-2706"], issues:[],
+   desc:"10 dropdowns d'attributs fixes + 2 champs libres (vêtements, style). Génère une description via generate_character_description ; copiable, sauvegardable en base."},
+  {id:"display", col:2, row:4, label:"Écran Analysis + journal", sub:"Résultats & log",
+   files:["prompt_architect_en.py:3283-3346"], issues:[],
+   desc:"Zone d'affichage du mix aléatoire, journal de progression (file _log_queue → poll Tk toutes les 150 ms), stats (nombre de prompts en base)."},
+
+  /* ---- Colonne 3 : Chaîne IA ---- */
+   {id:"loadfile", col:3, row:0, label:"_load_file → blocs", sub:"Découpage 200 lignes + plafond caractères",
+   files:["prompt_architect_en.py:3417-3453"], issues:["BUG-04"],
+   desc:"Découpe le texte en blocs de lines_per_batch lignes ET au plus ≈3×(num_ctx_detect−2048) caractères chacun (split_into_blocks). Plus de risque de troncature silencieuse par Ollama sur les lignes très longues (BUG-04 corrigé le 2026-12-21)."},
+  {id:"twopass", col:3, row:1, label:"Analyse 2 passes", sub:"_run_two_pass_analysis",
+   files:["prompt_architect_en.py:3570-3622"], issues:[],
+   desc:"Pour chaque bloc : passe 1 (segmentation) puis passe 2 en parallèle (ThreadPoolExecutor, max_workers). Purge VRAM (keep_alive:0) entre les blocs, pas pendant."},
+  {id:"seg", col:3, row:2, label:"Passe 1 — segmentation", sub:"detect_prompts_in_block",
+   files:["prompt_architect_en.py:1383-1455"], issues:[],
+   desc:"Envoie le bloc à Ollama avec instruction « un lieu unique = un prompt ». Sortie : liste JSON de segments. Les sauts de ligne ne sont PAS des séparateurs ; c'est le LLM qui décide."},
+  {id:"call", col:3, row:3, label:"Passe 2 — structuration", sub:"_call_ollama",
+   files:["prompt_architect_en.py:1460-1566"], issues:[],
+   desc:"Structure chaque segment en JSON {subject, environment, style, lighting, technical}, avec contexte roman optionnel. Rejets si JSON illisible ou contenu corrompu."},
+  {id:"sanit", col:3, row:4, label:"Filtres anti-dérive", sub:"Sanitisation",
+   files:["prompt_architect_en.py:1145-1379"], issues:[],
+   desc:"Chaîne de contrôle : _sanitise_field, _trim_degeneration, _clean_repetitions, _dedup_sentences, _is_corrupted, _is_raw_oversized, _extract_json, _is_valid_semantic, gap-fill aléatoire (_gap_fill_semantic). Copies dupliquées dans le node ComfyUI."},
+  {id:"vision", col:3, row:5, label:"Analyse vision", sub:"analyze_image",
+   files:["prompt_architect_en.py:1938-2055"], issues:[],
+   desc:"Image → base64 → modèle vision → même pipeline de validation/gap-fill/sauvegarde que le texte. raw_text = « [IMAGE] chemin »."},
+  {id:"genfield", col:3, row:6, label:"Generate / Enhance champ", sub:"complete_missing_field · enhance_field",
+   files:["prompt_architect_en.py:1568-1779"], issues:[],
+   desc:"Boutons ✨ de l'éditeur : complète un champ vide à partir des autres champs, ou enrichit un champ existant sans changer le sujet."},
+  {id:"charprompt", col:3, row:7, label:"Description personnage", sub:"generate_character_description",
+   files:["prompt_architect_en.py:1792-1891"], issues:[],
+   desc:"Attributs fixes = faits intouchables, brouillons = à développer. Produit une description textuelle complète."},
+
+  /* ---- Colonne 4 : Stockage ---- */
+  {id:"db", col:4, row:0, label:"PromptDatabase", sub:"prompt_architect_en.py:788",
+   files:["prompt_architect_en.py:788-1031"], issues:["SEC-02"],
+   desc:"Accès SQLite unique : WAL, verrou RLock partagé, requêtes 100 % paramétrées, LIKE échappé (_escape_like + ESCAPE '\\'). save_prompt refuse les doublons (préfixe 150 caractères subject+environment). reset_ids vérifié fonctionnel le 2026-12-21 (l'ancien BUG-01 était un faux positif)."},
+  {id:"table", col:4, row:1, label:"Table structured_prompts", sub:"SQLite",
+   files:["prompt_factory.db","prompt_architect_en.py:799-813"], issues:[],
+   desc:"Colonnes : id (AUTOINCREMENT), subject, environment, style, lighting, technical, raw_text, timestamp. Index idx_subject. Schéma identique côté node ComfyUI. Base locale actuelle : 0 ligne (la vraie banque est sur un chemin absent)."},
+  {id:"dedup", col:4, row:2, label:"Anti-doublons", sub:"is_duplicate",
+   files:["prompt_architect_en.py:830-861"], issues:[],
+   desc:"Compare le préfixe 150 caractères de subject+environment avec LIKE échappé. Un doublon = ligne refusée, journalisée « Duplicate ignored »."},
+  {id:"logq", col:4, row:3, label:"_log_queue", sub:"File de journal",
+   files:["prompt_architect_en.py:785,3286-3297"], issues:[],
+   desc:"queue.Queue remplie par les threads workers, lue par le thread Tk (poll 150 ms). C'est le pattern de communication thread→UI du projet. L'outil annexe l'utilise désormais aussi (_ui_queue) depuis le 2026-12-21 (BUG-03 corrigé)."},
+
+  /* ---- Colonne 5 : Services externes ---- */
+  {id:"ollama", col:5, row:0, label:"Serveur Ollama", sub:"http://localhost:11434",
+   files:["prompt_architect_en.py:87-113,736-778"], issues:[],
+   desc:"Service local de LLM. Deux modes : natif /api/generate (num_ctx, repeat_penalty) ou compatible OpenAI /v1/chat/completions (sans ces contrôles). Modèles listés via /api/tags. Tag par défaut « gemma4:31b » : confirmé installé sur cette machine (ollama list, 2026-12-21)."},
+  {id:"vram", col:5, row:1, label:"GPU / VRAM", sub:"Profils 8→32 Go",
+   files:["prompt_architect_en.py:149-208"], issues:[],
+   desc:"Profils HARDWARE_PROFILES : num_ctx/num_predict par type d'appel, taille du contexte roman, lignes par bloc, workers texte/vision. Purge VRAM (keep_alive:0) entre les blocs."},
+  {id:"github", col:5, row:2, label:"Dépôt GitHub", sub:"lololerigolo60/Prompt-architect",
+   files:["https://github.com/lololerigolo60/Prompt-architect"], issues:["REL-01"],
+   desc:"29 commits du 2026-07-25 au 2026-07-27 (HEAD abc70bb). Le dossier local n'est PAS un dépôt git et a dérivé du HEAD : tous les fichiers principaux diffèrent, tools/ et réglages jamais versionnés (REL-01)."},
+
+  /* ---- Colonne 6 : Outils compagnons ---- */
+  {id:"node-random", col:6, row:0, label:"Node : PromptArchitectRandom", sub:"ComfyUI",
+   files:["node pour comfyui/comfyui_prompt_architecte_DB/prompt_architect_node.py:542-725"], issues:[],
+   desc:"Tire un mix aléatoire ou un prompt complet de la base (seed optionnel → reproductible). Sorties json_output + prompt_complet pour CLIP Text Encode."},
+  {id:"node-analyze", col:6, row:1, label:"Node : PromptArchitectAnalyze", sub:"ComfyUI",
+   files:["node pour comfyui/comfyui_prompt_architecte_DB/prompt_architect_node.py:727-788"], issues:[],
+   desc:"Texte brut → Ollama → sauvegarde en base. Repasse par sa propre copie des filtres anti-dérive (:260-540). is_valid() fait un appel réseau."},
+  {id:"node-stats", col:6, row:2, label:"Node : PromptArchitectStats", sub:"ComfyUI",
+   files:["node pour comfyui/comfyui_prompt_architecte_DB/prompt_architect_node.py:790-824"], issues:[],
+   desc:"Compteurs de la base (nombre de prompts, taille) en sortie JSON pour affichage dans un workflow."},
+  {id:"comfy", col:6, row:3, label:"ComfyUI", sub:"Génération d'images",
+   files:["node pour comfyui/comfyui_prompt_architecte_DB/"], issues:[],
+   desc:"Logiciel de workflows de génération d'images. Le dossier du node se copie dans custom_nodes/ ; les 3 nodes apparaissent au redémarrage. Partagent la même base SQLite que l'app."},
+  {id:"resume", col:6, row:4, label:"Outil résumé", sub:"tools/résumé un texte littéraire",
+   files:["tools/résumé un texte littéraire/app.py"], issues:["BUG-02","BUG-03"],
+    desc:"App Tkinter annexe : résumé/personnages/environnements d'un document (txt/pdf/docx/rtf/epub) en map-reduce via le client Python ollama. Liste des modèles compatible dict ET pydantic (BUG-02 corrigé) ; mises à jour UI via file + polling after, combos lus dans le thread principal (BUG-03 corrigé, 2026-12-21). Installe ses dépendances dans le Python système (REL-03)."}
+];
+
+const EDGES = [
+  /* flux de traitement (bleu) */
+  {from:"runbat", to:"startup", type:"flux"},
+  {from:"startup", to:"app", type:"flux"},
+  {from:"txtin", to:"loadfile", type:"flux"},
+  {from:"loadfile", to:"twopass", type:"flux"},
+  {from:"twopass", to:"seg", type:"flux"},
+  {from:"twopass", to:"call", type:"flux"},
+  {from:"seg", to:"call", type:"flux"},
+  {from:"call", to:"sanit", type:"flux"},
+  {from:"sanit", to:"db", type:"flux"},
+  {from:"bookin", to:"seg", type:"flux"},
+  {from:"bookin", to:"call", type:"flux"},
+  {from:"imgin", to:"vision", type:"flux"},
+  {from:"vision", to:"sanit", type:"flux"},
+  {from:"attrs", to:"chartab", type:"flux"},
+  {from:"chartab", to:"charprompt", type:"flux"},
+  {from:"charprompt", to:"db", type:"flux"},
+  {from:"editor", to:"genfield", type:"flux"},
+  {from:"genfield", to:"db", type:"flux"},
+  {from:"app", to:"sidebar", type:"flux"},
+  {from:"app", to:"editor", type:"flux"},
+  {from:"app", to:"chartab", type:"flux"},
+  {from:"app", to:"display", type:"flux"},
+  {from:"sidebar", to:"twopass", type:"flux"},
+  {from:"sidebar", to:"vision", type:"flux"},
+  {from:"twopass", to:"logq", type:"flux"},
+  {from:"logq", to:"display", type:"flux"},
+
+  /* données / base (vert) */
+  {from:"db", to:"table", type:"donnees"},
+  {from:"dedup", to:"db", type:"donnees"},
+  {from:"node-random", to:"table", type:"donnees"},
+  {from:"node-analyze", to:"table", type:"donnees"},
+  {from:"node-stats", to:"table", type:"donnees"},
+  {from:"comfy", to:"node-random", type:"donnees"},
+  {from:"comfy", to:"node-analyze", type:"donnees"},
+  {from:"comfy", to:"node-stats", type:"donnees"},
+  {from:"resume", to:"bookin", type:"donnees"},
+
+  /* HTTP Ollama (violet) */
+  {from:"seg", to:"ollama", type:"http"},
+  {from:"call", to:"ollama", type:"http"},
+  {from:"vision", to:"ollama", type:"http"},
+  {from:"genfield", to:"ollama", type:"http"},
+  {from:"charprompt", to:"ollama", type:"http"},
+  {from:"node-analyze", to:"ollama", type:"http"},
+  {from:"resume", to:"ollama", type:"http"},
+  {from:"advanced", to:"ollama", type:"http"},
+
+  /* réglages / contrôle (orange) */
+  {from:"settings", to:"startup", type:"reglages"},
+  {from:"advanced", to:"settings", type:"reglages"},
+  {from:"sidebar", to:"advanced", type:"reglages"},
+  {from:"vram", to:"twopass", type:"reglages"},
+  {from:"settings", to:"vram", type:"reglages"},
+  {from:"ollama", to:"vram", type:"reglages"},
+  {from:"github", to:"app", type:"reglages"}
+];
+
+/* Registre des problèmes — IDs identiques à docs/SYSTEM_MAP.md §12 */
+const ISSUES = [
+  {id:"BUG-01", sev:"haute", etat:"bon", tab:"bugs", titre:"« Reset IDs » — faux positif écarté (vérifié fonctionnel)",
+   desc:"Le SQL « LIMIT 1 OFFSET NULL » documenté n'existe nulle part dans le code (local ni GitHub). reset_ids() a été testé directement sur le venv de l'app (Python 3.12, SQLite 3.49) : renumérotation correcte 1..N, trous d'ID gérés. Faux positif de la cartographie initiale, écarté le 2026-12-21.",
+   loc:"prompt_architect_en.py — PromptDatabase.reset_ids(), bouton :2159", boxes:["editor","db"]},
+  {id:"BUG-02", sev:"moyenne", etat:"corrigé", tab:"bugs", titre:"Liste des modèles cassée dans l'outil résumé",
+   desc:"ollama.list() renvoie un objet pydantic depuis ollama ≥ 0.3, pas un dict → « Erreur Connexion ». Corrigé le 2026-12-21 : load_models() gère les deux formes (dict et objets pydantic) ; les deux formats ont été testés hors ligne.",
+   loc:"tools/résumé un texte littéraire/app.py — load_models()", boxes:["resume"]},
+  {id:"BUG-03", sev:"moyenne", etat:"corrigé", tab:"bugs", titre:"Widgets Tk mis à jour depuis un thread dans l'outil résumé",
+   desc:"progress_bar.set, result_text.insert, update_status et reset_ui étaient appelés depuis le thread asyncio de travail ; Tkinter n'est pas thread-safe. Corrigé le 2026-12-21 : file _ui_queue + polling self.after (même pattern que _log_queue de l'app principale) et lecture des combos déplacée dans le thread principal. Testé (post multi-thread + application de la file).",
+   loc:"tools/résumé un texte littéraire/app.py — _post / _poll_ui_queue / start_analysis_thread", boxes:["resume"]},
+  {id:"BUG-04", sev:"basse", etat:"corrigé", tab:"bugs", titre:"Blocs découpés en lignes, pas en tokens",
+   desc:"Des lignes très longues pouvaient dépasser num_ctx_detect ; Ollama tronquait silencieusement → prompts perdus sans erreur. Corrigé le 2026-12-21 : split_into_blocks() plafonne chaque bloc en caractères (≈3 car./token, moins 2048 tokens d'instructions) et découpe au caractère les lignes surdimensionnées. Testé : non-régression sur contenu normal (blocs identiques à l'ancien algorithme), ligne de 250 000 caractères découpée en tranches, cas limites OK.",
+   loc:"prompt_architect_en.py — split_into_blocks(), _load_file()", boxes:["loadfile"]},
+  {id:"REL-01", sev:"haute", etat:"ouvert", tab:"bugs", titre:"Pas de dépôt git local ; dérive par rapport à GitHub",
+   desc:"Le dossier local n'est pas un dépôt git ; tous les fichiers principaux diffèrent du HEAD abc70bb (2026-07-27). tools/, settings_vram.json, prompt_factory.db et 2 PDF français ne sont jamais versionnés. Aucun retour en arrière possible. Vérifié par hachages + git ls-files sur un clone.",
+   loc:"tout le dossier D:\\prompt architect", boxes:["app","github","startup"]},
+  {id:"REL-02", sev:"moyenne", etat:"ouvert", tab:"bugs", titre:"Aucun test automatisé",
+   desc:"Aucun fichier de test dans le dépôt ni localement. Toute régression est détectée à la main.",
+   loc:"—", boxes:["app"]},
+  {id:"REL-03", sev:"moyenne", etat:"ouvert", tab:"bugs", titre:"Dépendances non épinglées",
+   desc:"run.bat installe les dernières versions à chaque lancement (+ pip upgrade, réseau requis) ; l'outil résumé installe dans le Python système (c'est ce qui expose BUG-02). Pas de requirements.txt.",
+   loc:"run.bat:47-60 ; tools/.../run.bat:15-27", boxes:["runbat","resume"]},
+  {id:"REL-04", sev:"basse", etat:"ouvert", tab:"bugs", titre:"last_db_path pointe vers un fichier absent",
+   desc:"settings_vram.json mémorise D:\\prompter_aléatoire_DB\\...\\prompt_factory - Copie (2).db, chemin inexistant (vérifié) → repli silencieux sur prompt_factory.db vide (0 ligne). La banque de prompts réelle est introuvable sur cette machine.",
+   loc:"settings_vram.json ; prompt_architect_en.py:2900-2909", boxes:["settings","startup"]},
+  {id:"SEC-01", sev:"info", etat:"accepte", tab:"sec", titre:"Pas d'authentification ni de sandbox",
+   desc:"App locale mono-utilisateur, par conception. L'URL Ollama est configurable : les données analysées (texte, contexte, images) partent vers l'URL choisie. Ne pas pointer vers un serveur distant non fiable.",
+   loc:"AdvancedSettingsWindow :2754-2781 ; post_ollama :736", boxes:["advanced","ollama"]},
+  {id:"SEC-02", sev:"bon", etat:"bon", tab:"sec", titre:"SQL 100 % paramétré, LIKE échappé",
+   desc:"Toutes les requêtes sont paramétrées ; les jokers LIKE sont échappés via _escape_like + ESCAPE '\\'. Vérifié requête par requête.",
+   loc:"prompt_architect_en.py:822-828 et PromptDatabase", boxes:["db"]},
+  {id:"SEC-03", sev:"info", etat:"accepte", tab:"sec", titre:"Chemins de fichiers arbitraires",
+   desc:"Dialogs natifs + widget db_path du node : n'importe quel chemin .db accepté, sans sandbox. Usage local, cohérent pour un outil local.",
+   loc:"node :559-624 ; dialogs app", boxes:["node-analyze"]},
+  {id:"SEC-04", sev:"bon", etat:"bon", tab:"sec", titre:"Aucun secret dans le code ni les réglages",
+   desc:"Inspection : ni clé, ni jeton, ni mot de passe dans le code ni dans settings_vram.json.",
+   loc:"inspection complète", boxes:[]}
+];
+
+/* Historique git — mis à jour par docs/tools/update-map-history.js entre les marqueurs. */
+const MAP_HISTORY = `    <!-- MAP-HISTORY:BEGIN -->
+  _Généré par \`docs/tools/update-map-history.js\` le 2026-12-21 — dépôt : HEAD \`abc70bb\` (2026-07-27)._
+  
+  | Fichier | Ajouté | Dernier changement (repo) | Commits récents |
+  |---|---|---|---|
+  | \`prompt_architect_en.py\` | c3796db (2026-07-25) Add files via upload | 504aa32 (2026-07-27) Move character attributes to external file | 504aa32, 886f478, b94f67c |
+  | \`character_attributes.py\` | 1b01086 (2026-07-27) Add files via upload | 1b01086 (2026-07-27) Add files via upload | 1b01086 |
+  | \`run.bat\` | c3796db (2026-07-25) Add files via upload | c3796db (2026-07-25) Add files via upload | c3796db |
+  | \`readme.txt\` | c3796db (2026-07-25) Add files via upload | 19ca55b (2026-07-25) Update readme.txt with clearer application instructions | 19ca55b, e849767, edf1dae |
+  | \`README.md\` | cda6157 (2026-07-25) Initial commit | abc70bb (2026-07-27) Clarify requirements for Ollama server and models | abc70bb, 563f584, cda6157 |
+  | \`prompt_architect_manual_en.pdf\` | c3796db (2026-07-25) Add files via upload | 232bed1 (2026-07-27) Add files via upload | 232bed1, c3796db |
+  | \`node for comfyui/comfyui_prompt_architecte_DB/prompt_architect_node.py\` | 49bab9a (2026-07-25) Create prompt_architect_node.py | 51a8b14 (2026-07-25) Update prompt_architect_node.py | 51a8b14, 49bab9a |
+  | \`node for comfyui/comfyui_prompt_architecte_DB/__init__.py\` | fcb0a07 (2026-07-25) Create __init__.py | 6db6145 (2026-07-25) Update __init__.py | 6db6145, fcb0a07 |
+  | \`node for comfyui/comfyui_prompt_architecte_DB/README.md\` | 00e57b8 (2026-07-25) Create README.md | aa29444 (2026-07-25) Add README for Prompt Architect Node in ComfyUI | aa29444, 00e57b8 |
+  | \`node for comfyui/readme.txt\` | 383367f (2026-07-25) Create readme.txt | 65a9301 (2026-07-25) Update readme.txt | 65a9301, 383367f |
+  | \`LICENSE\` | cda6157 (2026-07-25) Initial commit | cda6157 (2026-07-25) Initial commit | cda6157 |
+  | \`screen_shot_1.png\` | 6d0e871 (2026-07-25) Add files via upload | 6d0e871 (2026-07-25) Add files via upload | 6d0e871 |
+  | \`screen_shot_2.png\` | 6d0e871 (2026-07-25) Add files via upload | 6d0e871 (2026-07-25) Add files via upload | 6d0e871 |
+  | \`screen_shot_3.png\` | 7a61c1e (2026-07-25) Add files via upload | 7a61c1e (2026-07-25) Add files via upload | 7a61c1e |
+  
+  Commits du dépôt (récent → ancien) : \`abc70bb Clarify requirements for Ollama server and models\` · \`563f584 Revise README with detailed app features and instructions\` · \`232bed1 Add files via upload\` · \`1b01086 Add files via upload\` · \`504aa32 Move character attributes to external file\` · \`886f478 Add files via upload\` · \`b94f67c Add files via upload\` · \`f69786c Enhance prompt parameters for various VRAM profiles\` · \`35ab9e1 Refactor Ollama API configuration and settings handling\` · \`7a61c1e Add files via upload\` · \`19ca55b Update readme.txt with clearer application instructions\` · \`e849767 Update readme with installation and usage instructions\` · \`6d0e871 Add files via upload\` · \`aa29444 Add README for Prompt Architect Node in ComfyUI\` · \`00e57b8 Create README.md\` · \`6db6145 Update __init__.py\` · \`fcb0a07 Create __init__.py\` · \`51a8b14 Update prompt_architect_node.py\` · \`49bab9a Create prompt_architect_node.py\` · \`65a9301 Update readme.txt\` · \`383367f Create readme.txt\` · \`daabfbc Delete test\` · \`54bdf6d Create test\` · \`afde22b Delete prompt_architect_node.py\` · \`edf1dae Add files via upload\` · \`7b1a544 Delete readme.txt\` · \`610247a Add files via upload\` · \`c3796db Add files via upload\` · \`cda6157 Initial commit\`
+  <!-- MAP-HISTORY:END -->`;
+
+/* =====================================================================
+   RENDU
+   ===================================================================== */
+
+const svg = d3.select("#map");
+const gRoot = svg.append("g");
+const NODE_W = 210, NODE_H = 86, COL_GAP = 250, ROW_GAP = 118, PAD = 40;
+
+const byId = {};
+NODES.forEach(n => { byId[n.id] = n; n.x = PAD + n.col * COL_GAP; n.y = PAD + 46 + n.row * ROW_GAP; });
+
+/* Vérification interne : chaque lien doit viser une boîte existante */
+EDGES.forEach(e => {
+  if (!byId[e.from] || !byId[e.to]) console.error("Lien invalide :", e);
+  if (!LINK_TYPES[e.type]) console.error("Type de lien inconnu :", e);
+});
+
+/* Flèches */
+const defs = svg.append("defs");
+Object.entries(LINK_TYPES).forEach(([k, v]) => {
+  defs.append("marker").attr("id", "arrow-" + k)
+    .attr("viewBox", "0 -5 10 10").attr("refX", 9).attr("refY", 0)
+    .attr("markerWidth", 6).attr("markerHeight", 6).attr("orient", "auto")
+    .append("path").attr("d", "M0,-5L10,0L0,5").attr("fill", v.color);
+});
+
+/* Liens (courbes) */
+const linkSel = gRoot.append("g").selectAll("path")
+  .data(EDGES).join("path")
+  .attr("class", d => "link type-" + d.type)
+  .attr("stroke", d => LINK_TYPES[d.type].color)
+  .attr("marker-end", d => "url(#arrow-" + d.type + ")")
+  .attr("d", d => {
+    const a = byId[d.from], b = byId[d.to];
+    const x1 = a.x + NODE_W, y1 = a.y + NODE_H / 2;
+    const x2 = b.x, y2 = b.y + NODE_H / 2;
+    const mx = (x1 + x2) / 2;
+    return `M${x1},${y1} C${mx},${y1} ${mx},${y2} ${x2},${y2}`;
+  });
+
+/* En-têtes de colonnes */
+gRoot.append("g").selectAll("text").data(COLUMNS).join("text")
+  .attr("class", "colhead")
+  .attr("x", (d, i) => PAD + i * COL_GAP)
+  .attr("y", PAD + 24)
+  .text(d => d);
+
+/* Boîtes */
+const nodeSel = gRoot.append("g").selectAll("g.node")
+  .data(NODES).join("g")
+  .attr("class", "node")
+  .attr("transform", d => `translate(${d.x},${d.y})`)
+  .style("cursor", "pointer")
+  .on("click", (ev, d) => { ev.stopPropagation(); selectNode(d); });
+
+nodeSel.append("rect").attr("width", NODE_W).attr("height", NODE_H).attr("rx", 10);
+
+/* Liseré coloré par colonne */
+const colColors = ["#64748b", "#38bdf8", "#3b82f6", "#a855f7", "#22c55e", "#f59e0b", "#f472b6"];
+nodeSel.append("rect").attr("width", 5).attr("height", NODE_H).attr("rx", 2)
+  .attr("fill", d => colColors[d.col] || "#64748b");
+
+nodeSel.append("text").attr("class", "lbl").attr("x", 14).attr("y", 24)
+  .text(d => d.label);
+nodeSel.append("text").attr("class", "sub").attr("x", 14).attr("y", 42)
+  .text(d => d.sub);
+nodeSel.append("text").attr("class", "sub").attr("x", 14).attr("y", 60)
+  .style("font-size", "9.5px")
+  .text(d => d.files[0] || "");
+
+/* Pastilles de problèmes ouverts */
+nodeSel.each(function (d) {
+  const open = ISSUES.filter(i => i.boxes.includes(d.id) && i.tab === "bugs" && i.etat === "ouvert");
+  if (!open.length) return;
+  const g = d3.select(this).append("g").attr("transform", `translate(${NODE_W - 16},14)`);
+  g.append("circle").attr("r", 9).attr("fill", "#ef4444");
+  g.append("text").attr("class", "badge").attr("text-anchor", "middle").attr("dy", 3.5)
+    .text(open.length);
+  g.append("title").text(open.map(i => i.id + " — " + i.titre).join("\n"));
+});
+
+/* Zoom / pan */
+const zoom = d3.zoom().scaleExtent([0.25, 2.5])
+  .on("zoom", ev => gRoot.attr("transform", ev.transform))
+  .on("start", () => svg.classed("panning", true))
+  .on("end", () => svg.classed("panning", false));
+svg.call(zoom);
+
+function fitToScreen() {
+  const el = document.getElementById("mapwrap");
+  const W = el.clientWidth, H = el.clientHeight;
+  const maxX = PAD + (COLUMNS.length - 1) * COL_GAP + NODE_W + 40;
+  const maxY = PAD + 46 + 7 * ROW_GAP + 40;
+  const k = Math.min(W / maxX, H / maxY, 1.4);
+  const t = d3.zoomIdentity.translate((W - maxX * k) / 2, (H - maxY * k) / 2).scale(k);
+  svg.transition().duration(350).call(zoom.transform, t);
+}
+fitToScreen();
+
+/* Panneau latéral */
+const panel = document.getElementById("panel");
+let selected = null;
+
+function selectNode(d) {
+  selected = d;
+  nodeSel.classed("sel", n => n.id === d.id);
+  const issues = ISSUES.filter(i => i.boxes.includes(d.id));
+  let html = `<button class="close" onclick="clearSelection()">✕</button>
+    <h2>${d.label}</h2><div class="role">${d.sub} · colonne « ${COLUMNS[d.col]} »</div>
+    <p>${d.desc}</p><div class="files">${d.files.map(f => escapeHtml(f)).join("<br>")}</div>`;
+  if (issues.length) {
+    html += "<h3 style='font-size:12px;color:var(--muted);margin:10px 0 4px'>PROBLÈMES LIÉS</h3>";
+    issues.forEach(i => {
+      html += `<span class="issue"><b>${i.id}</b> · <span class="sev ${i.sev}">${i.sev}</span>
+        <span class="st ${i.etat}">${i.etat}</span><br>${escapeHtml(i.titre)}</span>`;
+    });
+  }
+  panel.innerHTML = html;
+  panel.classList.add("open");
+}
+
+function clearSelection() {
+  selected = null;
+  panel.classList.remove("open");
+  panel.innerHTML = "";
+  nodeSel.classed("sel", false);
+  document.getElementById("search").value = "";
+  nodeSel.classed("dim", false);
+  linkSel.style("opacity", null);
+}
+
+/* Recherche */
+document.getElementById("search").addEventListener("input", ev => {
+  const q = ev.target.value.trim().toLowerCase();
+  if (!q) { nodeSel.classed("dim", false); linkSel.style("opacity", null); return; }
+  const match = d =>
+    (d.label + " " + d.sub + " " + d.files.join(" ") + " " + d.desc).toLowerCase().includes(q) ||
+    ISSUES.some(i => i.boxes.includes(d.id) && (i.id + " " + i.titre + " " + i.desc).toLowerCase().includes(q));
+  nodeSel.classed("dim", d => !match(d));
+  linkSel.style("opacity", d => (match(byId[d.from]) && match(byId[d.to])) ? null : 0.08);
+});
+
+/* Échap : effacer sélection + recherche */
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape") clearSelection();
+});
+
+/* Légende avec affichage/masquage par type */
+const legendItems = document.getElementById("legend-items");
+Object.entries(LINK_TYPES).forEach(([k, v]) => {
+  const lab = document.createElement("label");
+  const cb = document.createElement("input");
+  cb.type = "checkbox"; cb.checked = true;
+  cb.addEventListener("change", () => {
+    linkSel.classed("hidden", d => d.type === k && !cb.checked);
+  });
+  const sw = document.createElement("span");
+  sw.className = "swatch"; sw.style.background = v.color;
+  lab.append(cb, sw, document.createTextNode(" " + v.label));
+  legendItems.append(lab);
+});
+
+/* Onglets */
+function showTab(name) {
+  document.getElementById("tab-map").classList.toggle("active", name === "map");
+  document.getElementById("tab-bugs").classList.toggle("active", name === "bugs");
+  document.getElementById("tab-sec").classList.toggle("active", name === "sec");
+  document.getElementById("mapwrap").style.display = name === "map" ? "" : "none";
+  document.getElementById("view-bugs").classList.toggle("active", name === "bugs");
+  document.getElementById("view-sec").classList.toggle("active", name === "sec");
+  if (name !== "map") panel.classList.remove("open");
+}
+
+function issueTable(list) {
+  let h = `<table class="issues"><tr><th>ID</th><th>Sévérité</th><th>État</th><th>Problème</th><th>Emplacement</th></tr>`;
+  list.forEach(i => {
+    h += `<tr>
+      <td class="id" onclick="gotoIssue('${i.id}')">${i.id}</td>
+      <td><span class="sev ${i.sev}">${i.sev}</span></td>
+      <td><span class="st ${i.etat}">${i.etat}</span></td>
+      <td><b>${escapeHtml(i.titre)}</b><br>${escapeHtml(i.desc)}</td>
+      <td><code>${escapeHtml(i.loc)}</code></td></tr>`;
+  });
+  return h + "</table>";
+}
+
+function gotoIssue(id) {
+  const i = ISSUES.find(x => x.id === id);
+  if (!i || !i.boxes.length) return;
+  showTab("map");
+  selectNode(byId[i.boxes[0]]);
+}
+
+const openBugs = ISSUES.filter(i => i.tab === "bugs" && i.etat === "ouvert").length;
+const openSec = ISSUES.filter(i => i.tab === "sec" && i.etat !== "bon").length;
+document.getElementById("cnt-bugs").textContent = openBugs;
+document.getElementById("cnt-bugs").classList.toggle("zero", openBugs === 0);
+document.getElementById("cnt-sec").textContent = openSec;
+document.getElementById("cnt-sec").classList.toggle("zero", openSec === 0);
+
+document.getElementById("view-bugs").innerHTML =
+  `<h2>Bugs & problèmes d'engineering (${openBugs} ouverts)</h2>
+    <p class="note">Mêmes IDs que dans <code>docs/SYSTEM_MAP.md</code> §12. Cliquez sur un ID pour voir la boîte concernée sur la carte. Les bugs de code (BUG-01..04) ont été traités le 2026-12-21 : BUG-01 écarté (faux positif vérifié), BUG-02/03/04 corrigés et testés. Les REL-01..04 (dépôt/process) restent ouverts.</p>` +
+  issueTable(ISSUES.filter(i => i.tab === "bugs"));
+
+document.getElementById("view-sec").innerHTML =
+  `<h2>Sécurité (${openSec} points d'attention)</h2>
+   <p class="note">Revue du 2026-12-21. Prochaine revue prévue le 2027-03-21 (ou à tout changement de la surface réseau/fichiers). Aucun secret, clé ou donnée personnelle dans cette carte.</p>` +
+  issueTable(ISSUES.filter(i => i.tab === "sec"));
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  })[c]);
+}
+</script>
+</body>
+</html>
