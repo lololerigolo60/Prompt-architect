@@ -1,6 +1,7 @@
 import sqlite3
 import json
 import os
+import shutil
 import time
 import queue
 import requests
@@ -9,7 +10,7 @@ import base64
 import random
 import io
 import tkinter as tk
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, simpledialog
 from typing import List, Dict, Optional
 from concurrent.futures import ThreadPoolExecutor
 import threading
@@ -221,6 +222,10 @@ _PROFILE_PARAM_KEYS = [
 ]
 
 CURRENT_PROFILE = DEFAULT_PROFILE_KEY
+# Chemin de la dernière base de données chargée/enregistrée (repris depuis
+# settings_vram.json au démarrage). Vaut DB_NAME tant que l'utilisateur n'a
+# jamais utilisé "Load" / "Save as...".
+LAST_DB_PATH = DB_NAME
 # Dernier jeu de valeurs "Personnalisé" connu (repris depuis settings_vram.json
 # ou défini via l'UI). Sert de base quand le profil "custom" est actif.
 _custom_values: Dict[str, int] = {
@@ -285,9 +290,18 @@ def save_settings() -> None:
                 "custom": _custom_values,
                 "ollama_base_url": OLLAMA_BASE_URL,
                 "api_mode": API_MODE,
+                "last_db_path": LAST_DB_PATH,
             }, f, indent=2)
     except Exception as e:
         print(f"[SETTINGS] Impossible d'enregistrer {SETTINGS_FILE} : {e}")
+
+
+def save_last_db_path(path: str) -> None:
+    """Mémorise le chemin de la base active pour la recharger automatiquement
+    au prochain démarrage."""
+    global LAST_DB_PATH
+    LAST_DB_PATH = path
+    save_settings()
 
 
 def load_settings() -> None:
@@ -296,7 +310,7 @@ def load_settings() -> None:
     Silencieux et sans effet de bord si le fichier n'existe pas encore : les
     valeurs par défaut (profil 32gb, http://localhost:11434, mode natif)
     restent actives."""
-    global _custom_values
+    global _custom_values, LAST_DB_PATH
     if not os.path.exists(SETTINGS_FILE):
         apply_profile(DEFAULT_PROFILE_KEY, persist=False)
         apply_ollama_config(DEFAULT_OLLAMA_BASE_URL, "native", persist=False)
@@ -316,6 +330,9 @@ def load_settings() -> None:
             data.get("api_mode", "native"),
             persist=False,
         )
+        saved_db_path = data.get("last_db_path")
+        if saved_db_path and os.path.exists(saved_db_path):
+            LAST_DB_PATH = saved_db_path
     except Exception as e:
         print(f"[SETTINGS] Impossible de lire {SETTINGS_FILE} ({e}), profil 32gb appliqué.")
         apply_profile(DEFAULT_PROFILE_KEY, persist=False)
@@ -759,6 +776,48 @@ def list_ollama_models() -> List[str]:
     except Exception as e:
         print(f"[MODELS] Impossible de lister les modèles Ollama ({OLLAMA_BASE_URL}) : {e}")
         return []
+
+
+def split_into_blocks(content: str, lines_per_batch: int, max_block_chars: int) -> List[str]:
+    """
+    Découpe un texte brut en blocs pour la passe 1 (segmentation) :
+    au plus `lines_per_batch` lignes brutes ET au plus `max_block_chars`
+    caractères par bloc.
+
+    Le plafond en caractères est ce qui garantit réellement le respect de
+    num_ctx : sans lui, un fichier à lignes très longues produisait des
+    blocs dépassant le contexte du modèle, qu'Ollama tronquait silencieusement.
+    Une ligne unique plus grande que le budget est découpée en tranches au
+    caractère près. Le contenu n'est PAS interprété ici — c'est l'IA (passe 1)
+    qui décide quelles lignes appartiennent au même prompt.
+    """
+    blocks: List[str] = []
+    current: List[str] = []
+    current_chars = 0
+
+    def flush():
+        nonlocal current, current_chars
+        text = "\n".join(current).strip()
+        if text:
+            blocks.append(text)
+        current, current_chars = [], 0
+
+    for line in content.splitlines():
+        # Ligne seule plus grande que le budget : on la découpe en tranches
+        # plutôt que de risquer une troncature silencieuse par Ollama.
+        while len(line) > max_block_chars:
+            if current:
+                flush()
+            blocks.append(line[:max_block_chars])
+            line = line[max_block_chars:]
+        line_len = len(line) + 1
+        if current and (len(current) >= lines_per_batch
+                        or current_chars + line_len > max_block_chars):
+            flush()
+        current.append(line)
+        current_chars += line_len
+    flush()
+    return blocks
 
 
 # ---------------------------------------------------------------------------
@@ -2869,7 +2928,7 @@ class App(ctk.CTk):
         self.title("Prompt Architect Pro — RTX 5090 Ultra-Long Edition")
         self.geometry("1280x1180")
         self.configure(fg_color=UI["bg_main"])
-        self.db = PromptDatabase(DB_NAME)
+        self.db = self._open_startup_db()
         self.analyzer = LocalPromptAnalyzer(MODEL_NAME, VISION_MODEL_NAME)
         self._build_ui()
         self._refresh_model_lists()
@@ -2880,10 +2939,117 @@ class App(ctk.CTk):
         # Intercepter la fermeture de la fenêtre pour fermer proprement la DB (checkpoint WAL)
         self.protocol("WM_DELETE_WINDOW", self._on_closing)
 
+    @staticmethod
+    def _open_startup_db() -> "PromptDatabase":
+        """Ouvre la base mémorisée lors de la dernière session (LAST_DB_PATH).
+        Si ce fichier n'est plus accessible, retombe sur la base par défaut
+        (DB_NAME) pour ne jamais bloquer le démarrage."""
+        try:
+            return PromptDatabase(LAST_DB_PATH)
+        except Exception as e:
+            print(f"[DB] Impossible d'ouvrir {LAST_DB_PATH} ({e}), retour à {DB_NAME}.")
+            return PromptDatabase(DB_NAME)
+
     def _on_closing(self):
         """Nettoyage final avant la sortie complète de l'application."""
         self.db.close()
         self.destroy()
+
+    # -----------------------------------------------------------------------
+    # Database load / save-as
+    # -----------------------------------------------------------------------
+    def _swap_active_db(self, new_path: str):
+        """Ferme proprement la base courante et ouvre `new_path` à la place,
+        en rebranchant les panneaux qui gardent une référence à la DB, et
+        mémorise ce chemin pour le rechargement automatique au prochain
+        démarrage."""
+        self.db.close()
+        self.db = PromptDatabase(new_path)
+
+        self.editor_panel.db = self.db
+        self.editor_panel._show_all()
+
+        self.character_panel.db = self.db
+
+        self._update_stats()
+        save_last_db_path(new_path)
+
+    def _new_database(self):
+        """Crée une base de données vide sous un nouveau nom choisi par
+        l'utilisateur et en fait la base active (l'ancienne base n'apparaît
+        plus dans l'onglet Database)."""
+        name = simpledialog.askstring(
+            "New database",
+            "Name of the new database (without extension):",
+            parent=self,
+        )
+        if name is None:
+            return
+        name = name.strip()
+        if not name:
+            return
+        if not name.lower().endswith(".db"):
+            name += ".db"
+
+        invalid_chars = set('/\\:*?"<>|')
+        if any(c in invalid_chars for c in name):
+            messagebox.showerror(
+                "Invalid name", 'The name cannot contain any of: / \\ : * ? " < > |'
+            )
+            return
+
+        base_dir = os.path.dirname(self.db.db_path) or "."
+        new_path = os.path.join(base_dir, name)
+
+        if os.path.exists(new_path):
+            messagebox.showerror(
+                "Already exists",
+                f'A database named "{name}" already exists.\nChoose a different name.',
+            )
+            return
+
+        try:
+            self._swap_active_db(new_path)
+            _log_queue.put(f"New database created: {new_path}")
+        except Exception as e:
+            messagebox.showerror("Creation failed", f"Could not create this database:\n{e}")
+
+    def _load_database(self):
+        """Charge une banque de données (.db) existante et en fait la base active."""
+        file_path = filedialog.askopenfilename(
+            title="Load a database",
+            filetypes=[("SQLite database", "*.db"), ("All files", "*.*")],
+        )
+        if not file_path:
+            return
+        try:
+            self._swap_active_db(file_path)
+            _log_queue.put(f"Database loaded: {file_path}")
+        except Exception as e:
+            messagebox.showerror("Load failed", f"Could not open this database:\n{e}")
+
+    def _save_database_as(self):
+        """Enregistre une copie de la base active sous le nom/emplacement choisi,
+        puis bascule dessus (comportement type 'Enregistrer sous')."""
+        file_path = filedialog.asksaveasfilename(
+            title="Save database as",
+            defaultextension=".db",
+            filetypes=[("SQLite database", "*.db"), ("All files", "*.*")],
+            initialfile=os.path.basename(self.db.db_path),
+        )
+        if not file_path:
+            return
+        try:
+            # Force un checkpoint WAL pour que toutes les données soient bien
+            # dans le fichier .db principal avant la copie.
+            with self.db.lock:
+                self.db._conn.execute("PRAGMA wal_checkpoint(FULL)")
+            shutil.copy2(self.db.db_path, file_path)
+            self._swap_active_db(file_path)
+            _log_queue.put(f"Database saved as: {file_path}")
+            messagebox.showinfo("Saved", f"Database saved as:\n{file_path}")
+        except Exception as e:
+            messagebox.showerror("Save failed", f"Could not save this database:\n{e}")
 
     # -----------------------------------------------------------------------
     # UI helpers
@@ -2959,6 +3125,36 @@ class App(ctk.CTk):
         self.stats_label = ctk.CTkLabel(sidebar, text="Prompts: 0", font=font(11),
                                          text_color=UI["text_dim"])
         self.stats_label.pack(pady=(0, 15), padx=20, anchor="w")
+
+        self._section_label(sidebar, "DATABASE").pack(padx=20, pady=(0, 8), anchor="w")
+
+        self.db_path_label = ctk.CTkLabel(
+            sidebar, text="", font=font(9), text_color=UI["text_faint"],
+            wraplength=260, justify="left",
+        )
+        self.db_path_label.pack(padx=20, pady=(0, 6), anchor="w")
+
+        db_btn_row = ctk.CTkFrame(sidebar, fg_color="transparent")
+        db_btn_row.pack(padx=20, pady=(0, 15), fill="x")
+        db_btn_row.grid_columnconfigure((0, 1, 2), weight=1)
+
+        ctk.CTkButton(
+            db_btn_row, text="🆕 New", command=self._new_database,
+            font=font(11), height=32, corner_radius=8,
+            fg_color=UI["bg_field"], hover_color=UI["border"], text_color=UI["text"],
+        ).grid(row=0, column=0, padx=(0, 4), sticky="ew")
+
+        ctk.CTkButton(
+            db_btn_row, text="📂 Load", command=self._load_database,
+            font=font(11), height=32, corner_radius=8,
+            fg_color=UI["bg_field"], hover_color=UI["border"], text_color=UI["text"],
+        ).grid(row=0, column=1, padx=4, sticky="ew")
+
+        ctk.CTkButton(
+            db_btn_row, text="💾 Save as...", command=self._save_database_as,
+            font=font(11), height=32, corner_radius=8,
+            fg_color=UI["bg_field"], hover_color=UI["border"], text_color=UI["text"],
+        ).grid(row=0, column=2, padx=(4, 0), sticky="ew")
 
         self._separator(sidebar).pack(fill="x", padx=20, pady=(0, 15))
 
@@ -3150,6 +3346,7 @@ class App(ctk.CTk):
 
     def _update_stats(self):
         self.stats_label.configure(text=f"Database: {self.db.get_count()} prompts")
+        self.db_path_label.configure(text=os.path.basename(self.db.db_path))
 
     def _refresh_model_lists(self):
         """
@@ -3278,18 +3475,19 @@ class App(ctk.CTk):
             self._write_log("Error: unable to read the file.")
             return
 
-        # Découpage en blocs de LINES_PER_BATCH lignes brutes.
-        # On ne filtre PAS sur les sauts de ligne : c'est l'IA (passe 1)
-        # qui décide quelles lignes appartiennent au même prompt.
+        # Découpage en blocs de LINES_PER_BATCH lignes brutes, avec plafond
+        # de caractères par bloc (split_into_blocks) : sans lui, un fichier à
+        # lignes très longues dépassait num_ctx_detect et Ollama tronquait
+        # silencieusement le prompt (prompts perdus sans erreur).
+        # ~3 caractères/token pour de l'anglais, moins les instructions de
+        # détection (prompt + schéma JSON) et une marge de sécurité.
+        max_block_chars = max(4000, (NUM_CTX_DETECT - 2048) * 3)
         all_lines = content.splitlines()
-        blocks = []
-        for i in range(0, len(all_lines), LINES_PER_BATCH):
-            block_text = "\n".join(all_lines[i:i + LINES_PER_BATCH]).strip()
-            if block_text:
-                blocks.append(block_text)
+        blocks = split_into_blocks(content, LINES_PER_BATCH, max_block_chars)
 
         self._write_log(
-            f"{len(all_lines)} lines read → {len(blocks)} block(s) of {LINES_PER_BATCH} lines."
+            f"{len(all_lines)} lines read → {len(blocks)} block(s) "
+            f"(max {LINES_PER_BATCH} lines / {max_block_chars} chars per block)."
         )
         threading.Thread(
             target=self._run_two_pass_analysis,
@@ -3484,4 +3682,3 @@ class App(ctk.CTk):
 if __name__ == "__main__":
     app = App()
     app.mainloop()
-

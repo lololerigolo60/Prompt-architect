@@ -1,0 +1,2 @@
+Peut servir pour créer un fichier de contexxte pour prompt architect pro lors d'une analyse de texte long comme un roman.
+adapté pour ma rtx 5090 ! Pas sûr que cela fonctionne bien avec des cartes graphiques avec moins de vram !
